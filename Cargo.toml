@@ -1,11 +1,8 @@
 [package]
-# `cim` on crates.io is taken by an unrelated code generator, so the package is `cim-kit` —
-# the name its sibling crates share (`ocpp-kit`, `s2-kit`, `matter-kit`) — and the library
-# keeps Cargo's default `cim_kit`. `[lib] name = "cim"` would recover the shorter import at
-# the cost of an import path that does not match what the reader typed into `cargo add`.
-# Published as `cim-rs` up to 0.3.
+# `cim` is taken on crates.io; the library keeps Cargo's default name `cim_kit` so the
+# import matches the package. Published as `cim-rs` up to 0.3.
 name = "cim-kit"
-version = "0.4.0"
+version = "0.4.1"
 description = "IEC CIM/CGMES for power systems: CIM/XML I/O that reproduces the file set, profile-aware validation, typed RDF export"
 keywords = ["cim", "cgmes", "iec61970", "power-systems", "grid"]
 categories = ["science", "parser-implementations", "encoding"]
@@ -15,8 +12,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-# The published crate is the library and nothing else; everything listed here is repository
-# machinery. Enforced by `cargo package` in CI rather than by directory layout.
+# Repository machinery, not part of the published crate (checked by `cargo package` in CI).
 exclude = [
     "/xtask",
     "/fuzz",
@@ -27,8 +23,7 @@ exclude = [
     "/CONTRIBUTING.md",
     # The containerised PowSyBl and rdflib harnesses.
     "/crossvalidate",
-    # The site's presentation, but not its `content/`: those pages' Rust examples are
-    # doctests, so shipping them keeps the tarball's own test suite runnable.
+    # Not `site/content/`: its Rust examples are doctests the tarball still runs.
     "/site/templates",
     "/site/static",
     "/site/public",
@@ -36,14 +31,10 @@ exclude = [
 ]
 
 [workspace]
-# The crate is the root package rather than a member under `crates/`: it is the only
-# published one, and at the root the repository README and the crate's front page are one
-# file instead of two that can drift. `xtask` is a member so `cargo xtask` builds it, and
-# unpublished so the published surface stays a single crate.
+# The crate is the root package, so the README is also its crates.io page; `xtask` is an
+# unpublished member.
 members = ["xtask"]
-# `fuzz` has its own profile and nightly toolchain and sits inside the root package's
-# directory tree, so it must be named here or Cargo adopts it and neither builds. Distinct
-# from `package.exclude` above, which is about what `cargo package` ships.
+# `fuzz` has its own profile and nightly toolchain; without this Cargo adopts it.
 exclude = ["fuzz"]
 
 [workspace.package]
@@ -60,11 +51,8 @@ anyhow = "1"
 
 [dependencies]
 quick-xml.workspace = true
-# 9.0.5 is the first release clear of RUSTSEC-2026-0367/0368/0369/0429/0545/0548 (all in
-# `extract`, which the library never calls, or in AES and stream reading, which it does not
-# use — but a published crate should not pin a vulnerable range). Only Deflate is enabled:
-# that is what CGMES archives use, and the default set brings five more codecs and the
-# zopfli compressor. Edition 2024 resolves to the newest 9.x that builds on the MSRV.
+# 9.0.5: first release clear of RUSTSEC-2026-0367/0368/0369/0429/0545/0548. Only Deflate,
+# which is what CGMES archives use.
 zip = { version = "9.0.5", optional = true, default-features = false, features = [
     "deflate-flate2-zlib-rs",
 ] }
@@ -80,9 +68,8 @@ cgmes2 = []
 # Read and write CGMES model sets packaged as zip archives.
 zip = ["dep:zip"]
 
-# The `cim` command line: `cargo install cim-kit --features cli`. Off by default so using the
-# crate as a library never compiles a binary. Implies `zip` — a model set given to a command
-# line is as often an archive as a directory — and adds no dependency of its own.
+# The `cim` command line: `cargo install cim-kit --features cli`. Implies `zip`; adds no
+# other dependency.
 cli = ["zip"]
 
 [dev-dependencies]
@@ -93,8 +80,7 @@ name = "cim"
 path = "src/bin/cim.rs"
 required-features = ["cli"]
 
-# The binary above is the tool; these are the API, one task each: building a model,
-# navigating one, exporting RDF, computing a change set.
+# One API task each: building a model, navigating one, exporting RDF, computing a change set.
 [[example]]
 name = "build_model"
 required-features = ["cgmes3"]
@@ -115,9 +101,7 @@ required-features = ["cgmes3"]
 name = "throughput"
 harness = false
 required-features = ["cgmes3"]
-# Cargo runs `[[bench]]` targets in test mode by default, which makes `cargo test` execute
-# the benchmark in a debug build over the whole corpus. `cargo bench` runs it; `cargo clippy
-# --all-targets` lints it.
+# Otherwise `cargo test` runs the benchmark over the whole corpus in a debug build.
 test = false
 
 [package.metadata.docs.rs]

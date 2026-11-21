@@ -75,21 +75,15 @@ const fn p(keyword: &'static str, file: &'static str) -> ProfileSpec {
 
 /// CGMES 2.4.15, the profile set in production use across Europe since 2021.
 ///
-/// Two things differ from CGMES 3.0 and are handled here rather than in the parser:
+/// Two differences from CGMES 3.0 are handled here rather than in the parser:
 ///
 /// * The vocabularies carry no `owl:Ontology`, so keywords, titles and the profile IRIs
 ///   that appear in `md:Model.profile` are stated explicitly.
-/// * Equipment, Operation and ShortCircuit share one vocabulary file. They are separated
-///   by the `Operation` and `ShortCircuit` stereotypes the file already carries, which is
-///   exactly the split CGMES 3.0 later made into separate files.
+/// * Equipment, Operation and ShortCircuit share one vocabulary file, separated by its
+///   `Operation` and `ShortCircuit` stereotypes.
 ///
-/// The vocabularies are read from ENTSO-E's own `CGMES2415_Components_2020` archive rather
-/// than from the profiles library, which used to carry a copy under
-/// `CGMES/PastReleases/v2-4/` and has since **deleted that tree from its main branch**.
-/// The two are the same thirteen files, identical once CRLF line endings are normalised,
-/// and generating from either produces byte-identical sources — verified by
-/// `codegen --check` before the switch. A pin that is the only surviving copy of its
-/// source is not a pin, it is a fork nobody has noticed yet (D53).
+/// The vocabularies come from ENTSO-E's `CGMES2415_Components_2020` archive, since the
+/// profiles library no longer carries them on its main branch (D53).
 const CGMES2: Vintage = Vintage {
     key: "cgmes2",
     title: "CGMES 2.4.15",

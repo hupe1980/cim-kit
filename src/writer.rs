@@ -1,8 +1,7 @@
 //! Writer for CIM/XML instance documents (IEC 61970-552).
 //!
-//! Output is deterministic: objects are emitted in ascending mRID order and attributes
-//! in schema order, so re-writing an unchanged model yields byte-identical output and
-//! diffs between model versions stay readable.
+//! Output is deterministic: objects in ascending mRID order, attributes in schema order,
+//! so an unchanged model re-writes byte-identically.
 
 use std::io::Write;
 
@@ -20,20 +19,17 @@ const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 
 /// How to identify objects in the output.
 ///
-/// IEC 61970-552 distinguishes the file that *introduces* an object from a file that adds
-/// to one defined elsewhere, and the RDFS records which is which per class per profile:
-/// a class a profile only refers to carries `cims:stereotype Description`.
+/// IEC 61970-552 distinguishes the file that *introduces* an object (`rdf:ID`) from one
+/// that adds to it (`rdf:about`); the RDFS marks a class a profile only refers to with
+/// `cims:stereotype Description`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum IdStyle {
-    /// Decide per object from the schema — the correct behaviour, and the default.
+    /// Decide per object from the schema (the default).
     ///
-    /// An object is written with `rdf:ID` when some profile in the write set *defines*
-    /// its class ([`ClassDef::defined_in`](crate::schema::ClassDef::defined_in)), and with
-    /// `rdf:about` otherwise. This is not a per-file choice: a Topology file identifies
-    /// `TopologicalNode` with `rdf:ID` because Topology introduces it, and `Terminal` with
-    /// `rdf:about` because Equipment did. A single profile keyword cannot express that,
-    /// and assuming one silently rewrote 49,255 `rdf:ID`s as `rdf:about` in the published
-    /// `RealGrid` State Variables file.
+    /// `rdf:ID` when some profile in the write set *defines* the class
+    /// ([`ClassDef::defined_in`](crate::schema::ClassDef::defined_in)), `rdf:about`
+    /// otherwise. Per class, not per file: a Topology file writes `TopologicalNode` with
+    /// `rdf:ID` and `Terminal` with `rdf:about`.
     #[default]
     Auto,
     /// Force `rdf:ID="_<uuid>"` for every object.
@@ -42,42 +38,35 @@ pub enum IdStyle {
     RdfAbout,
 }
 
-/// Options controlling serialization.
 /// Where a document's `md:FullModel` header comes from.
 ///
-/// IEC 61970-552 gives every instance file a header, and a consumer needs it: it is what
-/// says which profiles the file serves and which models it depends on. Deriving one is
-/// therefore the default, so that the obvious call produces a document another
-/// implementation will accept — writing none has to be asked for.
-///
-/// The derivation belongs here rather than in the callers: two entry points that each
-/// decide for themselves produce two behaviours, and only one of them ends up documented.
+/// IEC 61970-552 gives every instance file a header declaring its profiles and
+/// dependencies, so deriving one is the default.
 #[derive(Clone, Debug, Default)]
 pub enum HeaderSource {
     /// Derive one from the dataset: identified by its content, declaring the profiles
     /// actually written.
     ///
-    /// Deterministic and clock-free — the identifier is an RFC 4122 v5 UUID over the
-    /// model's content, so the same model exports to the same header twice.
+    /// Deterministic and clock-free: the identifier is an RFC 4122 v5 UUID over the
+    /// model's content.
     #[default]
     Derive,
     /// Write this header, which is how a model is written back as the file set it came
     /// from. An identifier is filled in from the model's content if it has none.
     ///
-    /// Boxed because a `ModelHeader` is large next to the other two answers, and this
-    /// enum is copied into every `WriteOptions`.
+    /// Boxed: a `ModelHeader` is large and this enum sits in every `WriteOptions`.
     Given(Box<ModelHeader>),
     /// Write no header. Not a conforming instance file.
     Omit,
 }
 
+/// Options controlling serialization.
 #[derive(Clone, Debug)]
 pub struct WriteOptions {
     /// Write only attributes belonging to these profiles; zero means "everything".
     ///
-    /// This is a *set*, not a single profile, because one instance file routinely serves
-    /// several: CGMES normally exchanges Equipment, Operation and ShortCircuit together,
-    /// and a file that declared only one of them would not reproduce its input.
+    /// A set, because one file often serves several (e.g. Equipment, Operation and
+    /// ShortCircuit together).
     pub profiles: ProfileMask,
     pub id_style: IdStyle,
     /// Indent nested elements. Off produces smaller files.
@@ -162,10 +151,8 @@ where
     list.sort_by(|a, b| a.mrid().cmp(b.mrid()));
 
     w.start_document(options)?;
-    // IEC 61970-552 requires `md:FullModel rdf:about`, and a header a caller built by hand
-    // may not have one. The model's content identifier stands in: deterministic, distinct
-    // per model, and derived rather than invented — where the nil UUID would be a document
-    // this crate's own validator rejects.
+    // 552 requires `md:FullModel rdf:about`; a hand-built header without one gets the
+    // model's content identifier.
     match &options.header {
         HeaderSource::Omit => {}
         HeaderSource::Given(h) if h.id.is_some() => w.header(h)?,
@@ -194,9 +181,8 @@ pub fn write_profile<W: Write>(
 
 /// Write the slice of a dataset belonging to a set of profiles.
 ///
-/// This is how a multi-profile model is exported back to the file set it came from: a
-/// CGMES Equipment file that declared Equipment, Operation and ShortCircuit is rebuilt by
-/// passing all three, rather than being split into three files.
+/// E.g. an Equipment file that declared Equipment, Operation and ShortCircuit is rebuilt
+/// by passing all three.
 pub fn write_profiles<W: Write>(
     dataset: &Dataset,
     profiles: ProfileMask,
@@ -217,9 +203,8 @@ pub fn write_profiles<W: Write>(
 
 /// Write a difference model (IEC 61970-552 `dm:DifferenceModel`).
 ///
-/// The counterpart of [`read_difference`](crate::reader::read_difference): a change file
-/// read in can be written back out. Statements are grouped by subject, reverse before
-/// forward, matching the published conformity change sets.
+/// The counterpart of [`read_difference`](crate::reader::read_difference). Statements
+/// are grouped by subject; preconditions, then reverse, then forward differences.
 ///
 /// The difference's own header is used unless `options` supplies one.
 pub fn write_difference<W: Write>(
@@ -230,17 +215,15 @@ pub fn write_difference<W: Write>(
 ) -> Result<()> {
     let mut header = match &options.header {
         HeaderSource::Given(h) => (**h).clone(),
-        // A change set is *about* a model, so a derived header cannot be built from data
-        // this function does not have. The difference's own header is the answer to both
-        // `Derive` and `Omit`: a `dm:DifferenceModel` element is the document's root
-        // content, not decoration that can be left out.
+        // `Derive` and `Omit` both use the difference's own header: there is no data to
+        // derive from, and `dm:DifferenceModel` is the document's content.
         _ => diff.header.clone(),
     };
     header.kind = ModelKind::Difference;
 
     let mut w = Writer::new(out, schema, options.pretty);
-    // Statement predicates may name namespaces outside the schema's own set — a difference
-    // can carry a vendor extension — so they are bound before the root element is written.
+    // Predicates may use namespaces outside the schema (vendor extensions); bind them
+    // before the root element.
     for s in diff.reverse.iter().chain(&diff.forward) {
         w.bind_statement_namespaces(s);
     }
@@ -250,8 +233,7 @@ pub fn write_difference<W: Write>(
 
     w.header_open(&header)?;
     w.header_body(&header)?;
-    // 61970-552 lists what is being replaced before what replaces it.
-    // In the published order: what must hold, what goes, what comes.
+    // Published order: what must hold, what goes, what comes.
     w.statements("preconditions", &diff.preconditions)?;
     w.statements("reverseDifferences", &diff.reverse)?;
     w.statements("forwardDifferences", &diff.forward)?;
@@ -277,13 +259,9 @@ pub fn object_has_content_in(schema: &Schema, obj: &Object, profiles: ProfileMas
 /// Whether an object belongs in a file serving `profiles` — which is not the same question
 /// as whether it has anything to *say* there.
 ///
-/// A boundary set introduces a node and says nothing else about it:
-/// `<cim:ConnectivityNode rdf:ID="_x"/>` in Equipment Boundary, with Topology Boundary
-/// supplying the one attribute it has. Selecting by content alone drops that element, and
-/// the result is a file set whose Topology Boundary document points `rdf:about` at a
-/// definition no document contains. So an object also belongs where the profile both
-/// *introduces* its class and has seen it — which is a fact the reader recorded, not an
-/// inference (D55).
+/// An object also belongs where a profile *introduces* its class and the reader saw it
+/// there, even with no values: e.g. `<cim:ConnectivityNode rdf:ID="_x"/>` in Equipment
+/// Boundary (D55).
 pub fn object_in_profiles(schema: &Schema, obj: &Object, profiles: ProfileMask) -> bool {
     object_has_content_in(schema, obj, profiles)
         || (obj.profiles() & profiles != 0 && schema.class(obj.class()).defined_in & profiles != 0)
@@ -291,21 +269,9 @@ pub fn object_in_profiles(schema: &Schema, obj: &Object, profiles: ProfileMask) 
 
 /// The prefix bindings of one output document.
 ///
-/// A document's `xmlns:` declarations have to satisfy two constraints that writing them
-/// from several independent places violates easily, and both produce output that is not
-/// well-formed XML rather than output that is merely ugly:
-///
-/// * **Each prefix may be declared at most once on an element.** The schema's namespace
-///   table already contains `md` and `dm`, so emitting them again for the header is a
-///   duplicate attribute — which no CIM-tolerant reader notices and every XML parser
-///   rejects outright.
-/// * **A prefix must exist before it is used.** A header property read from a document
-///   that bound the *default* namespace has no prefix at all, and `<:Model.x>` is not a
-///   name.
-///
-/// Bindings are therefore resolved once, up front: every namespace the document can
-/// mention is registered here, a prefix is minted where the preferred one is taken by a
-/// different IRI, and the writer asks this type for the prefix of everything it emits.
+/// Resolved once, up front, so each prefix is declared exactly once (a duplicate `xmlns:md`
+/// is not well-formed) and exists before use (a header property read from a default
+/// namespace has no prefix). A prefix is minted where the preferred one is taken.
 #[derive(Debug, Default)]
 struct Namespaces {
     /// `(prefix, IRI)` in declaration order.
@@ -317,15 +283,12 @@ struct Namespaces {
 impl Namespaces {
     /// Bind `iri`, preferring `want` as its prefix, and return the binding's index.
     ///
-    /// An IRI already bound keeps its existing prefix — that is what makes the schema's
-    /// `md` entry and the header's `md` requirement the same declaration instead of two.
+    /// An IRI already bound keeps its existing prefix.
     fn bind(&mut self, want: &str, iri: &str) -> usize {
         if let Some(i) = self.decls.iter().position(|(_, n)| n == iri) {
             return i;
         }
-        // `xml` and `xmlns` are reserved by the XML Namespaces recommendation, and an
-        // empty prefix cannot name an element in a document that uses no default
-        // namespace, so both fall back to a generated name.
+        // `xml`/`xmlns` are reserved and an empty prefix is unusable: generate a name.
         let base = match want {
             "" | "xml" | "xmlns" => "ns",
             other => other,
@@ -342,12 +305,10 @@ impl Namespaces {
 
     /// Bindings for a document written against `schema`.
     ///
-    /// The schema's full namespace set is declared whether or not a given document uses
-    /// all of it, so that output is stable across models and matches the published files.
+    /// Declares the schema's full namespace set, used or not, so output is stable.
     fn for_schema(schema: &Schema) -> Namespaces {
         let mut ns = Namespaces::default();
-        // `rdf` first and by that name: it is the one prefix IEC 61970-552 fixes, and the
-        // vocabularies themselves sometimes bind it under a generated name.
+        // `rdf` first and by that name: the one prefix 552 fixes.
         ns.bind("rdf", RDF_NS);
         ns.by_ns = schema
             .namespaces
@@ -415,8 +376,7 @@ impl<W: Write> Writer<W> {
     }
 
     fn start_document(&mut self, options: &WriteOptions) -> Result<()> {
-        // Every prefix the document can use is resolved before anything is written, so a
-        // prefix is declared exactly once and always before its first use.
+        // Resolve every prefix before writing anything.
         self.ns.bind("md", MD_NS);
         self.ns.bind("dm", DM_NS);
         // A given header may carry vendor properties in namespaces the schema knows
@@ -434,8 +394,7 @@ impl<W: Write> Writer<W> {
             self.out
                 .write_all(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")?;
         }
-        // `rdf` is bound first and to the RDF namespace, so the literal prefix used for
-        // `rdf:RDF`, `rdf:ID`, `rdf:resource` and `rdf:parseType` is always correct.
+        // `rdf` is bound first, so the literal `rdf:` prefix used below is correct.
         self.out.write_all(b"<rdf:RDF")?;
         let decls = std::mem::take(&mut self.ns.decls);
         for (prefix, iri) in &decls {
@@ -469,11 +428,8 @@ impl<W: Write> Writer<W> {
 
     /// Open the header element.
     ///
-    /// `write_objects` fills in a missing identifier from the model's content before
-    /// reaching here; a difference model derives one of its own. The nil UUID is the last
-    /// resort for a caller that reached the writer some other way, and it is deliberately
-    /// the *conforming-looking* wrong answer rather than an omitted attribute, because
-    /// `validate` reports it and an absent `rdf:about` would make the document unreadable.
+    /// Callers normally fill in a missing identifier first; the nil UUID is the last
+    /// resort, since `validate` reports it and an absent `rdf:about` is unreadable.
     fn header_open(&mut self, h: &ModelHeader) -> Result<()> {
         let (prefix, elem) = self.header_element(h);
         let about =
@@ -513,8 +469,7 @@ impl<W: Write> Writer<W> {
         for s in &h.supersedes {
             self.header_resource(&s.to_urn(), "Model.Supersedes")?;
         }
-        // Prefixes for these were resolved at `start_document`, because a header property
-        // may use a prefix the schema does not know, or none at all.
+        // Prefixes resolved at `start_document`; the schema may not know them.
         let prefixes: Vec<String> = self
             .extra_prefixes
             .iter()
@@ -532,9 +487,8 @@ impl<W: Write> Writer<W> {
     /// Write one `dm:preconditions` / `dm:reverseDifferences` / `dm:forwardDifferences`
     /// statement set.
     ///
-    /// Statements about the same subject share one `rdf:Description`, and a statement group
-    /// that named a class keeps it: a difference may reclassify an object, and the class
-    /// element is how it says so.
+    /// Statements about one subject share an element; a group that named a class keeps it,
+    /// since that is how a difference reclassifies an object.
     fn statements(&mut self, local: &str, statements: &[Statement]) -> Result<()> {
         if statements.is_empty() {
             return Ok(());
@@ -556,9 +510,7 @@ impl<W: Write> Writer<W> {
                 j += 1;
             }
 
-            // The namespaces were bound before the root element was written, so a
-            // statement about a vendor extension keeps its own namespace instead of being
-            // relabelled `cim:` — which would have changed what the statement says.
+            // Bound before the root, so a vendor predicate keeps its own namespace.
             let (prefix, name) = match class {
                 Some(q) => (
                     self.ns.prefix_of_iri(&q.ns).unwrap_or("ns").to_owned(),
@@ -567,8 +519,7 @@ impl<W: Write> Writer<W> {
                 None => ("rdf".to_owned(), "Description".to_owned()),
             };
             self.indent(3)?;
-            // The same override as an object element: an identifier that is an absolute
-            // IRI has no `rdf:ID` form, so the statement group names it with `rdf:about`.
+            // As for objects: an absolute-IRI identifier has no `rdf:ID` form.
             if defines && subject.form_in_xml() != crate::xml::IdentifierForm::Iri {
                 write!(self.out, "<{prefix}:{name} rdf:ID=\"").map_err(Error::Io)?;
                 self.escape_attr(&subject.to_rdf_id())?;
@@ -639,10 +590,8 @@ impl<W: Write> Writer<W> {
 
     /// Write one object element.
     ///
-    /// The prefix table is borrowed from `self.ns` while the sink is borrowed mutably, so
-    /// the fields are destructured rather than reached through `self`. Doing it the other
-    /// way meant copying each prefix into a fresh `String` — one allocation per attribute
-    /// occurrence, over a million of them on a nation-scale model.
+    /// Fields are destructured so prefixes can be borrowed while the sink is mutable,
+    /// avoiding an allocation per attribute.
     fn object(&mut self, obj: &Object, options: &WriteOptions) -> Result<()> {
         let Writer {
             out,
@@ -658,10 +607,7 @@ impl<W: Write> Writer<W> {
 
         indent(out, pretty, 1)?;
         write!(out, "<{}:{}", prefix, class.name).map_err(Error::Io)?;
-        // An identifier that is an absolute IRI has no `rdf:ID` form — `rdf:ID` is an XML
-        // `NCName` — so the choice the profile would make is overruled by what the syntax
-        // permits. `rdf:about` with the IRI itself is both valid and exactly what the
-        // document that supplied such an identifier said.
+        // An absolute-IRI identifier has no `rdf:ID` (`NCName`) form: use `rdf:about`.
         let mrid = obj.mrid();
         match (
             resolve_id_style(options, class),
@@ -677,18 +623,15 @@ impl<W: Write> Writer<W> {
                 escape_attr(out, &mrid.to_rdf_id())?;
             }
         }
-        // Asked of the object's own slots rather than of every attribute the class could
-        // have: an object carries four values on average against twenty-one possible ones.
+        // Iterate the object's slots, not the class's attributes: far fewer.
         if !object_has_content_in(schema, obj, options.profiles) {
             out.write_all(b"\"/>\n")?;
             return Ok(());
         }
         out.write_all(b"\">\n")?;
 
-        // Attributes are emitted in schema order, and taken from the object's own class
-        // rather than the element's: a Steady State Hypothesis file writes
-        // `<cim:Equipment>` but the value it carries is still declared where the real
-        // class declares it.
+        // Schema order, from the object's own class rather than the element's (an SSH
+        // file writes `<cim:Equipment>` for an `ACLineSegment`).
         for attr_id in all_attrs {
             let def = schema.attr(*attr_id);
             let attr_prefix = ns.prefix(def.ns);
@@ -759,8 +702,7 @@ fn property<W: Write>(
             escape_attr(out, ev.name)?;
             out.write_all(b"\"/>\n")?;
         }
-        // A compound has no identity, so it is written inline rather than referenced.
-        // `rdf:parseType="Resource"` is what makes the nested element a blank node.
+        // A compound is written inline as a blank node (`rdf:parseType="Resource"`).
         Value::Compound(c) => {
             if c.is_empty() {
                 writeln!(out, "<{prefix}:{name} rdf:parseType=\"Resource\"/>")
@@ -807,14 +749,8 @@ fn indent<W: Write>(out: &mut W, pretty: bool, level: usize) -> Result<()> {
 
 /// Escape a value for element content.
 ///
-/// Only `&` and `<` have to be escaped in character data; `>` is escaped as well because a
-/// bare `]]>` is forbidden and escaping every `>` is the cheap way to be sure. Quotes are
-/// left alone — a name containing an apostrophe is written as the producer wrote it rather
-/// than as `&apos;`.
-///
-/// Carriage return is escaped numerically. It has to be: an XML parser normalizes literal
-/// CR and CRLF in content to LF, so a value carrying one would come back different from
-/// the value that was written.
+/// Escapes `&`, `<` and `>` (so `]]>` cannot occur); quotes are left alone. CR is escaped
+/// numerically, since parsers normalize a literal CR to LF.
 fn escape_text<W: Write>(out: &mut W, s: &str) -> Result<()> {
     escape(out, s, |b| match b {
         b'&' => Some(b"&amp;".as_slice()),
@@ -827,10 +763,8 @@ fn escape_text<W: Write>(out: &mut W, s: &str) -> Result<()> {
 
 /// Escape a value for a double-quoted attribute.
 ///
-/// Beyond the markup characters, every whitespace control character is escaped
-/// numerically, because attribute-value normalization replaces a literal tab, newline or
-/// carriage return with a space before an application ever sees it — silently changing the
-/// value.
+/// Tab, LF and CR are escaped numerically too, since attribute-value normalization would
+/// turn them into spaces.
 fn escape_attr<W: Write>(out: &mut W, s: &str) -> Result<()> {
     escape(out, s, |b| match b {
         b'&' => Some(b"&amp;".as_slice()),
@@ -846,16 +780,9 @@ fn escape_attr<W: Write>(out: &mut W, s: &str) -> Result<()> {
 
 /// Copy `s`, replacing the bytes `rep` names, and dropping what XML cannot represent.
 ///
-/// Multi-byte characters are untouched by the replacement table because every replaced
-/// byte is ASCII and so never part of one.
-///
-/// The removal is the part that is not decoration. XML 1.0's `Char` production excludes
-/// most of the C0 range *and* forbids a numeric character reference to it, so a value
-/// carrying a NUL has no representation at all and a document containing one is refused by
-/// every conforming parser at that byte, and `quick-xml` enforces neither end of this.
-/// Dropping the character is the only alternative to writing an unreadable document; it is
-/// not silent, because [`Rule::IllegalXmlCharacter`] fires where the value enters and again
-/// for any value still holding one in the store.
+/// Replaced bytes are all ASCII, so multi-byte characters are untouched. Characters
+/// outside XML 1.0's `Char` (most of C0) have no representation even as a reference, so
+/// they are dropped; [`Rule::IllegalXmlCharacter`] reports them on read and in validation.
 ///
 /// [`Rule::IllegalXmlCharacter`]: crate::Rule::IllegalXmlCharacter
 fn escape<W: Write>(out: &mut W, s: &str, rep: fn(u8) -> Option<&'static [u8]>) -> Result<()> {
@@ -875,9 +802,8 @@ fn escape<W: Write>(out: &mut W, s: &str, rep: fn(u8) -> Option<&'static [u8]>) 
 
 /// The primitive an attribute's values are written as.
 ///
-/// A CIM datatype such as `Money` serializes as the primitive it wraps; anything with a
-/// serialization of its own — an enumeration, a reference, a compound — never reaches the
-/// text path, so `String` is a harmless stand-in.
+/// A datatype such as `Money` serializes as the primitive it wraps; enumerations,
+/// references and compounds never reach the text path, so `String` stands in.
 fn lexical_primitive(schema: &Schema, kind: AttrKind) -> Primitive {
     match kind {
         AttrKind::Primitive(p) => p,
@@ -903,20 +829,11 @@ fn suggest_prefix(iri: &str) -> &str {
 
 /// The class an object is written as in a file serving `profiles`.
 ///
-/// An instance file may only name classes its own profiles declare, and may only name one
-/// whose mandatory attributes it actually carries. A Steady State Hypothesis file
-/// therefore writes `<cim:Equipment rdf:about="…">` for an `ACLineSegment` — SSH declares
-/// `Equipment` but not `ACLineSegment` — and re-reading it merges the value back onto the
-/// object the Equipment file defined. Emitting the most specific class instead produces a
-/// document that fails the profile's own SHACL shapes.
-///
-/// Both conditions are load-bearing, and the published models show each. FullGrid's SSH
-/// file writes 61 objects as `cim:Equipment` because SSH declares none of their classes,
-/// and writes one `Cut` that way too: SSH declares `Cut`'s parent `Switch`, but `Switch`
-/// requires `open`, which that object has no value for, so the generic carrier is the only
-/// class the data supports.
-///
-/// The object's own class is kept when nothing better applies, rather than losing it.
+/// The most specific class (the object's own or an ancestor) that the profiles declare and
+/// whose mandatory attributes the model supplies.
+/// An SSH file thus writes `<cim:Equipment rdf:about="…">` for an
+/// `ACLineSegment` (SSH does not declare `ACLineSegment`); the most specific class would
+/// fail the profile's SHACL shapes. Falls back to the object's own class.
 pub fn element_class(
     schema: &Schema,
     obj: &Object,
@@ -931,16 +848,9 @@ pub fn element_class(
         let d = schema.class(c);
         d.concrete && !d.compound && d.profiles & profiles != 0
     };
-    // Every mandatory attribute this profile expects of the class must be supplied by the
-    // *model*, or the document would claim more than the data supports.
-    //
-    // The model, not this file — `obj.has(a)` rather than "is `a` written here". The
-    // stricter reading looks more correct and is not: `IdentifiedObject.mRID` is mandatory
-    // in ten of eleven CGMES 3.0 profiles, and the published Steady State Hypothesis files
-    // do not carry it (which is the one finding ENTSO-E's own shapes report against their
-    // own models). Under the stricter rule no class is ever complete for SSH, every
-    // candidate fails, and the fallback writes the *most specific* class — the exact
-    // opposite of what this function exists to do, and what a corpus census catches.
+    // Mandatory attributes must be supplied by the *model* (`obj.has(a)`), not by this
+    // file: published SSH files omit the mandatory `IdentifiedObject.mRID`, so the
+    // stricter rule would reject every candidate.
     let complete = |c: ClassId| {
         schema.class(c).all_attrs.iter().all(|&a| {
             let def = schema.attr(a);
@@ -955,19 +865,13 @@ pub fn element_class(
 
 /// The header a document gets when the caller supplies none.
 ///
-/// Public so a caller can derive one, adjust it — a modelling authority set, a scenario
-/// time — and pass it back through [`WriteOptions::with_header`].
+/// Adjust it (modelling authority set, scenario time, ...) and pass it back through
+/// [`WriteOptions::with_header`].
 ///
-/// Declares exactly the profiles being written — the mask when one is given, otherwise
-/// every profile the data actually covers — because `md:Model.profile` is how a consumer
-/// decides what a file is, and claiming a profile the file says nothing about is worse
-/// than claiming none.
-///
-/// The identifier is an RFC 4122 v5 UUID over the vintage, those profiles and the model's
-/// content identifier: deterministic, distinct per model, and needing no clock and no
-/// dependency. `Model.created` is deliberately absent rather than invented — this crate
-/// reads no clock, and a timestamp that is not when the model was made is worse than an
-/// absent one.
+/// Declares exactly the profiles being written: the mask when one is given, otherwise
+/// every profile the data covers. The identifier is an RFC 4122 v5 UUID over the vintage,
+/// those profiles and the model's content identifier. `Model.created` is left out, since
+/// this crate reads no clock.
 pub fn derive_header(dataset: &Dataset, profiles: ProfileMask) -> ModelHeader {
     derive_header_with(
         dataset.schema(),
@@ -982,9 +886,7 @@ pub fn derive_header(dataset: &Dataset, profiles: ProfileMask) -> ModelHeader {
 
 /// The same, from an already-computed content identifier.
 ///
-/// Split out because `Dataset::content_id` walks the whole model — 88 ms on the 112 MiB
-/// `RealGrid` — and an export that writes eleven profile files would otherwise walk it
-/// eleven times to derive eleven headers that all name the same model.
+/// `Dataset::content_id` walks the whole model, so a multi-file export computes it once.
 pub(crate) fn derive_header_with(
     schema: &'static Schema,
     covered: ProfileMask,
@@ -1034,17 +936,8 @@ fn resolve_id_style(options: &WriteOptions, class: &ClassDef) -> IdStyle {
             if options.profiles == 0 || class.defined_in & options.profiles != 0 {
                 IdStyle::RdfId
             } else if class.profiles & options.profiles == 0 {
-                // No profile this file serves mentions the class at all, so `rdf:about`
-                // would name a definition no file in the set contains. Real headers reach
-                // this by under-declaring — Equipment naming only `EquipmentCore/3/1` while
-                // carrying `LoadArea` — and the file carrying the object is then the only
-                // thing that can introduce it. The header is a claim, the data is evidence,
-                // which is D7's rule for values applied to identity (D57).
-                //
-                // Imprecise in one unobserved case: two files that both under-declare and
-                // both carry the object would each introduce it. Recovering that needs each
-                // document's form carried rather than re-derived (D2), and neither corpus
-                // contains it.
+                // No profile this file serves mentions the class (an under-declaring
+                // header), so this file must introduce it (D57).
                 IdStyle::RdfId
             } else {
                 IdStyle::RdfAbout

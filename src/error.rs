@@ -6,13 +6,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// A hard failure: the operation could not be completed.
 ///
-/// Problems that leave the data usable — an unknown class, an unresolved reference in
-/// lenient mode — are reported as [`Diagnostic`]s instead, so that reading a
-/// non-conforming file still yields a model plus a precise report.
+/// Problems that leave the data usable (an unknown class, an unresolved reference in
+/// lenient mode) are [`Diagnostic`]s instead.
 ///
-/// `#[non_exhaustive]`: a new CIM vintage or a new input syntax is a regeneration away, and
-/// a variant added for one should not be a breaking change for everyone. Match with a
-/// wildcard arm.
+/// `#[non_exhaustive]`: match with a wildcard arm.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
@@ -31,10 +28,8 @@ pub enum Error {
     },
     /// Two models built from different CIM vintages cannot be combined.
     ///
-    /// Class and attribute identifiers are indices into one vintage's tables, so the same
-    /// number means different things in two of them. Combining the models regardless would
-    /// not fail loudly — it would silently file `ACLineSegment.r` under whatever the other
-    /// vintage happens to put at that index.
+    /// Class and attribute identifiers index one vintage's tables and mean something else
+    /// in another.
     SchemaMismatch {
         left: &'static str,
         right: &'static str,
@@ -52,11 +47,9 @@ pub enum Error {
     Zip(String),
     /// The input exceeded [`ReadOptions::max_input_bytes`](crate::reader::ReadOptions::max_input_bytes).
     ///
-    /// The budget covers one load call — every file and every decompressed archive entry
-    /// of it — so a small archive that inflates without bound stops here rather than at
-    /// the host's memory limit. Unlike a damaged file this is never downgraded to a
-    /// diagnostic by lenient reading: the model is incomplete, and a load that returned it
-    /// would look like a success. Discard the dataset.
+    /// The budget covers one load call, every file and decompressed archive entry of it.
+    /// Never downgraded to a diagnostic by lenient reading: the dataset is incomplete and
+    /// should be discarded.
     InputTooLarge {
         /// The budget in force, in bytes.
         limit: u64,
@@ -121,8 +114,7 @@ impl fmt::Display for Error {
 
 /// A byte count the way a person reads one: `2 GiB`, `512 KiB`, `17 B`.
 ///
-/// Exact multiples print as integers and everything else to one decimal, so a budget
-/// someone set reads back the way they wrote it.
+/// Exact multiples print as integers, everything else to one decimal.
 pub(crate) fn human_bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut unit = 0;
@@ -197,11 +189,7 @@ impl fmt::Display for Severity {
 /// Rule codes let a pipeline filter, suppress or fail on specific classes of problem
 /// without matching message text.
 ///
-/// The variants, their codes and [`Rule::ALL`] are one list rather than three. They used
-/// to be three, and the third was hand-maintained: a rule added to the enum and given a
-/// code was simply missing from the catalogue tooling enumerates, and the only test on it
-/// checked that the codes it *did* contain were distinct. One declaration cannot drift
-/// from itself.
+/// One macro declares the variants, their codes and [`Rule::ALL`], so they cannot drift.
 macro_rules! rules {
     ($($(#[$doc:meta])* $name:ident => $code:literal,)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -257,51 +245,38 @@ rules! {
     Structure => "CIM0015",
     /// A stored value does not have the shape its attribute declares.
     ///
-    /// CIM/XML carries no datatype information — IEC 61970-552 leaves it to the RDFS —
-    /// so a value read as text from an element the schema types as a float, or an
-    /// enumeration literal belonging to a different enumeration, is only detectable
-    /// against the schema.
+    /// CIM/XML carries no datatype information, so this is only detectable against the
+    /// schema (e.g. text where a float is declared, or another enumeration's literal).
     DatatypeMismatch => "CIM0016",
     /// An attribute the schema pins with `cims:isFixed` carries a different value.
     FixedValueMismatch => "CIM0017",
     /// Two loaded files gave different values for one single-valued attribute.
     ///
-    /// Merging by mRID assembles a model from files that each describe part of it. Where
-    /// two of them disagree, one value has to be discarded — so the disagreement is
-    /// reported rather than resolved silently.
+    /// Merging keeps one value and discards the other; see [`Dataset::merge_conflicts`].
+    ///
+    /// [`Dataset::merge_conflicts`]: crate::Dataset::merge_conflicts
     ConflictingValue => "CIM0018",
     /// A value holds a character XML 1.0 cannot represent.
     ///
-    /// Not a matter of escaping: XML's `Char` production excludes most of the C0 range,
-    /// and forbids a numeric character reference to it as well, so there is no way to
-    /// write such a character at all. A document containing one is rejected by every
-    /// conforming parser at the offending byte. `quick-xml` does not enforce the
-    /// production, so nothing else catches one arriving from a mis-encoded or corrupted
-    /// source file. The reader strips the character and reports it; this rule also fires
-    /// for a value put in through the public API.
+    /// XML's `Char` production excludes most of the C0 range, even as a character
+    /// reference, so it cannot be written at all. The reader strips such characters and
+    /// reports them; validation also flags values set through the API.
     IllegalXmlCharacter => "CIM0019",
     /// A file in the model set could not be read at all.
     ///
-    /// A model set is several files, and one of them being unreadable — not XML, truncated
-    /// mid-entity, an archive that will not open — says nothing about the others. Under
-    /// [`Strictness::Lenient`](crate::reader::Strictness::Lenient) the load records this
-    /// and carries on, so a report covers the whole set and names the file that failed;
-    /// under `Strict` the same condition is an [`Error`].
+    /// Under [`Strictness::Lenient`](crate::reader::Strictness::Lenient) the load records
+    /// this and reads the remaining files; under `Strict` it is an [`Error`].
     UnreadableFile => "CIM0022",
     /// The document is written against a different schema vintage than the one reading it.
     ///
-    /// CIM/XML declares its vocabulary — `…/CIM100#` for CGMES 3.0, `…/CIM-schema-cim16#`
-    /// for 2.4.15 — so this is knowable from the root element. Without it a vintage mismatch
-    /// surfaces only as one `CIM0001` per element and a model with nothing in it.
+    /// Detected from the root's namespaces (`…/CIM100#` for CGMES 3.0,
+    /// `…/CIM-schema-cim16#` for 2.4.15), reported once instead of one `CIM0001` per element.
     WrongVintage => "CIM0021",
     /// An identifier has no valid RDF/XML serialization.
     ///
-    /// `rdf:ID` is an XML `NCName` and `rdf:about` is an IRI reference. Every UUID
-    /// satisfies the first, so this cannot fire on conforming input; an identifier that is
-    /// neither a name nor an IRI — one containing a space, say — is written anyway,
-    /// because losing the object would be worse, but the document is not valid RDF/XML and
-    /// a general RDF toolchain will refuse it. Well-formedness checking cannot see this:
-    /// the document *is* well-formed XML.
+    /// `rdf:ID` is an XML `NCName` and `rdf:about` an IRI reference; every UUID is fine.
+    /// An identifier that is neither (one containing a space, say) is still written, but
+    /// the document is not valid RDF/XML, though it is well-formed XML.
     UnserializableIdentifier => "CIM0020",
 }
 
@@ -313,10 +288,8 @@ impl fmt::Display for Rule {
 
 /// A structured finding, usable by CI and tooling rather than only printable.
 ///
-/// The object and attribute fields hold the identifier and the schema's own name rather
-/// than rendered text: a caller that wants to look the object up, group findings by it or
-/// re-serialize it should not have to parse a diagnostic message back into data, and
-/// rendering a UUID costs an allocation on a path that fires once per finding.
+/// The object and attribute fields hold the identifier and the schema's name, not
+/// rendered text, so callers can group or look up findings without parsing messages.
 #[derive(Clone, Debug)]
 pub struct Diagnostic {
     pub severity: Severity,
@@ -331,11 +304,7 @@ pub struct Diagnostic {
     pub source: Option<String>,
     /// Byte offset in the source document, when the finding came from parsing.
     ///
-    /// A byte offset rather than a line number, because the reader is streaming: it never
-    /// holds the document, so it cannot count lines without either buffering it or
-    /// carrying an index proportional to its size. An offset is exact, free to record and
-    /// what an editor or a `dd`-style seek wants anyway; [`line_and_column`] converts one
-    /// when a human needs to read it.
+    /// An offset, not a line, because the reader streams; [`line_and_column`] converts.
     pub position: Option<u64>,
     pub message: String,
 }

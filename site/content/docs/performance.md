@@ -1,6 +1,6 @@
 +++
 title = "Performance"
-description = "Measured throughput of cim-kit on the ENTSO-E RealGrid conformity model — 112 MiB, 188,547 objects — and the design decisions the numbers come from."
+description = "Measured throughput of cim-kit on the ENTSO-E RealGrid conformity model — 112 MiB, 188,547 objects — and what the numbers come from."
 weight = 90
 +++
 
@@ -22,39 +22,22 @@ cargo bench -p cim-kit
 ```
 
 The benchmark also measures a synthetic model, so it runs without the standards corpus.
-
-> Absolute figures move by 20% or more with what else the machine is doing. Treat the
-> **ratios** between rows as the stable part.
+Absolute figures vary by 20% or more with machine load; the ratios between rows are stable.
 
 ## Where the speed comes from
 
-**Streaming, never buffering.** The reader is a purpose-built pull parser over the small,
-regular subset of RDF/XML that IEC 61970-552 defines. A general RDF toolchain would be both
-slower and — as [Standard RDF](@/docs/rdf.md) explains — wrong for this input anyway.
-
-**Element names resolved through a cache.** Instance documents repeat a handful of element
-names many thousands of times, so the cache is keyed on the raw QName bytes and removes
-nearly all lookup cost. Namespaces, attributes and identifiers are borrowed rather than
-copied on the hot path.
-
-**Sparse storage.** Objects carry four values on average against a mean of 21 possible
-fields, so memory is proportional to real content rather than to the widest class. See
-[Concepts](@/docs/concepts.md).
-
-**Per-class buckets with a recorded slot.** `view::<ACLineSegment>()` walks a handful of
-buckets rather than scanning the model, and moving an object between classes is O(1) rather
-than a bucket scan — which matters because loading a Steady State Hypothesis file before its
-Equipment file promotes every object it carries.
-
-**No allocation on the diagnostic path.** Findings hold an `Mrid` and the schema's own
-`&'static str` attribute name rather than rendered text. Removing one `String` per value
-checked is what roughly halved validation.
+| Technique | Effect |
+|---|---|
+| Streaming pull parser over the RDF/XML subset IEC 61970-552 defines | No buffering; a general RDF toolchain is slower and [misreads CIM/XML](@/docs/rdf.md) |
+| Element names resolved through a cache keyed on raw QName bytes | Near-zero lookup cost; namespaces, attributes and identifiers borrowed on the hot path |
+| [Sparse storage](@/docs/concepts.md#sparse-storage-not-a-struct-per-class) | Memory proportional to content: four values per object on average against 21 possible fields |
+| Per-class buckets with a recorded slot | `view::<ACLineSegment>()` walks a few buckets; reclassifying an object (as loading SSH before EQ does) is O(1) |
+| No allocation on the diagnostic path | Findings hold an `Mrid` and a `&'static str` attribute name, not rendered text |
 
 ## Assembling in parallel
 
-Reading is the expensive half and a model set is a handful of independent files, so each can
-be parsed on its own thread and the parts merged. No dependency is needed — `std::thread`
-scopes borrow the schema and the paths directly:
+Each file of a model set can be parsed on its own thread and the parts merged, with
+`std::thread::scope` and no extra dependency:
 
 ```rust,no_run
 use cim_kit::prelude::*;
@@ -81,11 +64,8 @@ fn main() -> cim_kit::Result<()> {
 }
 ```
 
-Merging by mRID does not care which dataset an object arrived in. That the result is the
-*same model* is a test, not an assertion: a merged assembly and a sequential one produce the
-same `Dataset::content_id`.
-
-What it is worth, on `RealGrid`'s four files:
+A merged assembly and a sequential one produce the same `Dataset::content_id` (tested).
+On `RealGrid`'s four files:
 
 | | |
 |---|---|
@@ -93,16 +73,13 @@ What it is worth, on `RealGrid`'s four files:
 | Parallel read | 0.27 s |
 | …plus the merge | 0.31 s |
 
-A third off, not a quarter of the time, and the reason is worth knowing before you reach for
-it: the files of a model set are wildly unequal — one Equipment file dominates a Steady State
-Hypothesis one — so the wall clock cannot fall below the largest single file, and the merge
-itself costs about 40 ms on a model this size. Worth it for a large set on an idle machine;
-not worth the threads for a MicroGrid.
+The wall clock cannot fall below the largest file (one Equipment file dominates), and the
+merge costs about 40 ms here — worth it for a large set on an idle machine, not for a
+MicroGrid.
 
 ## Compile time
 
-Around 1,100 generated types per vintage is a real compile-time hazard, mitigated three
-ways: generated code is **macro-free and generic-light** (plain structs, plain impls — the
-cheapest thing rustc compiles); vintages are **feature-gated**, so a program targeting CGMES
-3.0 never compiles the 2.4.15 tables; and generated sources are **committed rather than
-built by `build.rs`**, so downstream builds are fast and reproducible and docs.rs works.
+Around 1,100 generated types per vintage are kept cheap to compile: generated code is
+macro-free and generic-light; vintages are feature-gated, so a CGMES 3.0 program never
+compiles the 2.4.15 tables; and generated sources are committed rather than built by
+`build.rs`.

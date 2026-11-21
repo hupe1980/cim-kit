@@ -6,7 +6,7 @@ weight = 30
 
 ## Reading
 
-The reader is a streaming pull parser over the IEC 61970-552 subset of RDF/XML. It never
+The reader is a streaming pull parser over the IEC 61970-552 subset of RDF/XML; it never
 buffers the document.
 
 ```rust,no_run
@@ -17,7 +17,7 @@ fn main() -> cim_kit::Result<()> {
     let mut grid = Dataset::new(SCHEMA);
     let load = grid.load_files(["EQ.xml", "SSH.xml"], &ReadOptions::lenient())?;
 
-    // Nothing is ever silently dropped: deviations become structured diagnostics.
+    // Deviations become structured diagnostics; nothing is dropped silently.
     for d in load.report.iter() {
         // warning[CIM0002] EQ.xml@8213: unknown property <cim:Vendor.x>, skipped
         println!("{d}");
@@ -26,65 +26,48 @@ fn main() -> cim_kit::Result<()> {
 }
 ```
 
-### Lenient is the default, and deliberately so
+### Lenient and strict
 
-Published models carry vendor extensions and identifier deviations. Refusing them would
-make the library useless for real data, so `ReadOptions::lenient()` reports and continues.
-`ReadOptions::strict()` turns anything the schema does not define into a hard error.
-
-Reading is forgiving in specific, documented ways — and never silently:
+`ReadOptions::lenient()` (the default) reports deviations and continues;
+`ReadOptions::strict()` makes anything the schema does not define a hard error. Lenient
+reading tolerates:
 
 | Deviation | What happens |
 |---|---|
 | A UUID written without hyphens | Keeps its identity *and* its spelling; flagged `CIM0004` |
 | A non-UUID identifier | Kept verbatim; flagged `CIM0004` |
-| An `rdf:ID` that is not an XML name — `rdf:ID="7d06…"`, no underscore | Repaired on write, because the input is not a writable document; flagged `CIM0004` **always**, since the output differs from the input |
+| An `rdf:ID` that is not an XML name — `rdf:ID="7d06…"`, no underscore | Repaired on write; flagged `CIM0004` **always**, since the output differs from the input |
 | A reference written as an absolute IRI | Resolves to the UUID in its fragment |
 | An enumeration literal under the wrong namespace | Recovered by qualified name; flagged `CIM0003` |
 | An unparseable value | Dropped, object kept; flagged `CIM0003` |
 | A comma that could be a decimal mark *or* a thousands separator | Refused rather than guessed at |
 | An unknown class or property | Skipped; flagged `CIM0001` / `CIM0002` |
 | Markup nested inside a value | Skipped with its content; the value stays its own element's text |
-| An entity other than the five XML predefines, in text or in an attribute | Kept as text and flagged `CIM0003` — never expanded, never fetched, so neither a billion-laughs `DOCTYPE` nor an external `SYSTEM` entity does anything |
+| An entity other than the five XML predefines, in text or in an attribute | Kept as text and flagged `CIM0003` — never expanded, never fetched |
 
-### Tolerance costs a report
+### Limits
 
-Everything the reader tolerates it also has to *say*, so the report grows with how broken
-the input is — the one place a reader's cost is not proportional to what its input contains.
-A file whose every element is unknown produces one finding per element.
+The report grows with how broken the input is, so it is capped: 10,000 diagnostics by
+default. Past the cap the reader keeps reading, stops recording, and ends the report with a
+line saying so.
 
-```rust
-use cim_kit::prelude::*;
-
-fn tighter() -> ReadOptions {
-    ReadOptions::lenient().with_max_diagnostics(100)
-}
-```
-
-The default cap is 10,000. Past it the reader keeps reading and stops recording, closing the
-report with a line that says so — a silently truncated report would be worse than a long one.
-
-### Input is bounded too
-
-A dataset grows with what it accepts, so the bytes a load accepts are capped as well: by
-default **2 GiB per load call**, about eighteen times the largest published model set. What
-is counted is what the parser receives — for a zip archive, its *decompressed* entries — and
-one budget covers every file and entry of the call, so a 2 MB archive that inflates to 50 GB
-stops at the budget rather than at the host's memory limit, whatever sizes the archive
-claims for itself.
+The bytes a load accepts are capped too: **2 GiB per load call** by default, counting what
+the parser receives — for a zip archive, its *decompressed* entries — across every file and
+entry of the call, whatever sizes an archive declares for itself.
 
 ```rust
 use cim_kit::prelude::*;
 
-fn for_a_pan_european_merge() -> ReadOptions {
-    ReadOptions::lenient().with_max_input_bytes(8 << 30) // 0 for no limit
+fn options() -> ReadOptions {
+    ReadOptions::lenient()
+        .with_max_diagnostics(100)
+        .with_max_input_bytes(8 << 30) // 0 for no limit
 }
 ```
 
-Past the budget the load fails with `Error::InputTooLarge`, naming the budget, what was read
-and the file it stopped in. Unlike a damaged file, this is not downgraded to a finding under
-lenient reading: what was read by then is part of a model, and a load that returned it would
-look like a success. Discard the dataset.
+Past the input budget the load fails with `Error::InputTooLarge`, naming the budget, the
+bytes read and the file it stopped in. It is never downgraded to a finding, even under
+lenient reading; discard the dataset.
 
 ### Diagnostics
 
@@ -102,19 +85,15 @@ fn describe(report: &cim_kit::Report) {
 }
 ```
 
-`object` is an `Mrid` and `attribute` the schema's own name, not rendered text — so you can
-group findings by object or look one up without parsing a message back into data.
+`position` is a **byte offset**, not a line number; `cim_kit::line_and_column(&text, offset)`
+converts it.
 
-`position` is a **byte offset**, not a line number: the reader is streaming and never holds
-the document, so a line number would cost either a second pass or an index proportional to
-the file. `cim_kit::line_and_column(&text, offset)` converts one where a human has to read it.
+### Unreadable files
 
-### One unreadable file is not an unreadable model
-
-A model set is several files, and one of them being unreadable says nothing about the
-others. Under lenient reading a file that cannot be parsed at all — not XML, truncated,
-an archive that will not open — is reported as `CIM0022` **naming the file** and listed in
-`LoadReport::failed`, and the rest of the set is read:
+Under lenient reading a file that cannot be parsed at all — not XML, truncated, an archive
+that will not open — is reported as `CIM0022` naming the file, listed in
+`LoadReport::failed`, and the rest of the set is read. `--strict` refuses instead. Vintage
+detection asks each input in turn.
 
 ```text
 $ cim validate broken-set/
@@ -123,14 +102,9 @@ $ cim validate broken-set/
   …
 ```
 
-The second line is the point: the missing Equipment file explains the dangling references
-below it. `--strict` refuses instead. Vintage detection follows the same rule — it asks each
-input in turn, because the file that cannot be read may be the first one.
-
 ### Zip archives
 
-CGMES model sets are routinely distributed as archives. With the `zip` feature, an archive
-is just another input:
+With the `zip` feature, an archive is just another input:
 
 ```rust,no_run
 use cim_kit::prelude::*;
@@ -144,13 +118,11 @@ fn main() -> cim_kit::Result<()> {
 ```
 
 `cim_kit::instance_files(path)` walks a directory (or returns a single file), keeping the
-inputs that look like CIM and sorting them so a load is reproducible.
+inputs that look like CIM, sorted so a load is reproducible.
 
 ### Headers
 
-Every instance file starts with an `md:FullModel` header declaring what it contains, which
-profiles it conforms to and which models it depends on. They are first-class, because
-assembling a multi-file model correctly requires them:
+Each instance file's `md:FullModel` header declares its profiles and dependencies:
 
 ```rust,no_run
 use cim_kit::prelude::*;
@@ -169,14 +141,13 @@ fn main() -> cim_kit::Result<()> {
 }
 ```
 
-Header properties outside the `md:` vocabulary — DCAT terms, vendor extensions — are
-preserved with the prefix, namespace and value form they were read with, so a header
-round-trips unchanged rather than being flattened into `md:` element text.
+Header properties outside the `md:` vocabulary (DCAT terms, vendor extensions) round-trip
+with their original prefix, namespace and value form.
 
 ## Writing
 
 Output is deterministic: objects in mRID order, attributes in schema order. Re-writing an
-unchanged model is byte-identical, so version diffs stay readable.
+unchanged model is byte-identical.
 
 ### Writing a model back
 
@@ -199,36 +170,29 @@ fn main() -> cim_kit::Result<()> {
 }
 ```
 
-`save_as_loaded` is the faithful export. It writes one file per loaded header, carrying that
-header, the profiles it declared and the objects that came from it — because selecting by
-profile alone would put every authority's equipment in every authority's file in a merged
-common grid model.
+`save_as_loaded` writes one file per loaded header, with that header, its declared profiles
+and every object whose element appeared in that document — so a merged model's files keep
+their own authority's objects, and boundary sets come back as they were.
 
-"The objects that came from it" means every object whose element was in that document,
-including the ones it says nothing else about. Boundary sets are built that way:
-`<cim:ConnectivityNode rdf:ID="_x"/>` in Equipment Boundary introduces the node and Topology
-Boundary supplies its one attribute. The reader records which document each element came
-from, so both files come back as they were.
+A document with no `md:FullModel` declares no profile: its header is skipped, and objects
+that came only from it are counted in `SaveReport::unwritten`. `cim export` then writes one
+file per profile and says so on stderr; `--assume-profile` names the profile instead:
+
+```bash
+cim export headerless/ --out out/                      # one file per profile, with a note
+cim export headerless/ --assume-profile EQ --out out/  # the file, as itself
+```
 
 ### The form of the document
 
-Two rules govern what the writer emits, and both are read from the vocabulary rather than
-assumed.
+Both rules are read from the vocabulary:
 
-**Which class names the element.** An instance file may only name classes its own profiles
-declare, and only one whose mandatory attributes the data supplies. A Steady State
-Hypothesis file therefore writes `<cim:Equipment rdf:about="…">` for an `ACLineSegment`.
-Emitting the most specific class instead produces a document that fails the profile's own
-SHACL shapes.
-
-**`rdf:ID` versus `rdf:about`**, per class per profile — see
-[Concepts](@/docs/concepts.md). Three cases: a class the file's profiles *define* is
-introduced with `rdf:ID`; one they *mention but do not define* is described with
-`rdf:about`; one they do not mention at all is introduced, since `rdf:about` would name a
-definition no file in the set contains. Real exports reach the third case by
-under-declaring their header.
-
-You can ask what the writer would do without rendering anything:
+- **Element class.** A file names only classes its own profiles declare and whose mandatory
+  attributes the data supplies — an SSH file writes `<cim:Equipment rdf:about="…">` for an
+  `ACLineSegment`.
+- **`rdf:ID` or `rdf:about`**, per class per profile (see [Concepts](@/docs/concepts.md)): a
+  class the file's profiles *define* gets `rdf:ID`; one they *mention but do not define*
+  gets `rdf:about`; one they do not mention gets `rdf:ID`.
 
 ```rust
 use cim_kit::cgmes3::{SCHEMA, classes};
@@ -239,15 +203,13 @@ fn how_is_a_terminal_identified_in_ssh() -> cim_kit::writer::IdStyle {
 }
 ```
 
-### Values come back as they were written
+Every document the writer produces is well-formed XML with correct namespaces.
 
-Published models write `2.62637E-05`, `0e+000` and `250.000000`; a library that keeps an
-`f64` and re-renders it returns `0.0000262637`, `0` and `250`. The model is identical, the
-file is not, and the file is what a receiving system diffs. ENTSO-E's RDF-Syntax User Guide
-is explicit that the notation carries the producer's precision — from CIM18 active power
-travels as `-90E6`.
+### Values keep their spelling
 
-So `Real` keeps a number apart from its spelling, as `Mrid` does for a UUID:
+A `Real` keeps its number and the spelling it was read with (`2.62637E-05`, `250.000000`),
+and writes the spelling back. Equality compares numbers, so a reformatting is never a change
+and `Dataset::content_id()` is unaffected.
 
 ```rust
 # use cim_kit::value::Value;
@@ -260,53 +222,13 @@ assert_eq!(read, Value::from(250.0));                         // and equal to th
 # Ok::<(), cim_kit::value::ParseValueError>(())
 ```
 
-Equality compares numbers, so a difference between two model states never reports a
-reformatting as a change, and `Dataset::content_id()` is the same for both.
-
-A spelling is kept only when it is a conforming lexical form for the type the profile
-declares. The reader tolerates `1,5` and `1.5D+3` from files that deviate; writing those
-back would push a defect downstream, so they are repaired to the canonical form. Values set
-programmatically have no spelling and render canonically.
+Only conforming lexical forms are kept; tolerated deviations such as `1,5` or `1.5D+3` are
+written in canonical form. Values set programmatically render canonically.
 
 ### Models built in memory
 
-A model built programmatically has no `md:FullModel` identifier, and IEC 61970-552 requires
-one. A random UUID would make every export of an unchanged model a different document, so
-`cim-kit` derives one from `Dataset::content_id()` — a version-5 UUID over what the model
-actually contains. Export the same model twice and the documents are identical; change one
-value and the identifier changes. No clock, no random source, nothing to configure.
-
-Deriving is the **default**, not something to ask for: `WriteOptions::header` is a
-`HeaderSource`, and a document written without one still gets an `md:FullModel` declaring
-the profiles actually written. Supply your own with `WriteOptions::with_header`, or ask for
-none with `WriteOptions::headerless` — the result is then not a conforming instance file,
-which is why it has to be asked for.
-
-The `build_model` example shows the whole write path with no input files at all.
-
-### When there is no file set to reproduce
-
-`Dataset::save_as_loaded` writes the model back as the files it came from, which needs
-those files to have said what they were. A document with no `md:FullModel` declares no
-profile, so there is nothing to reproduce: its header is skipped, and the objects that came
-only from it are counted in `SaveReport::unwritten`.
-
-A partly exported model is the case that looks like success, which is why the count is a
-number rather than an inference. The `cim` tool acts on it: asked to export a model whose
-files declare no profile, it writes one file per profile and says so on stderr;
-`--assume-profile EQ` names the profile so the file comes back as itself.
-
-```bash
-cim export headerless/ --out out/                      # one file per profile, with a note
-cim export headerless/ --assume-profile EQ --out out/  # the file, as itself
-```
-
-## Output has to satisfy someone else's parser
-
-A tolerant reader accepting its own output proves nothing. Every document the writer
-produces is checked against the XML and XML Namespaces recommendations — balanced elements,
-no duplicate attribute, every prefix bound before use — over the whole published corpus.
-
-The check is not theoretical: a duplicate attribute such as `xmlns:md` written twice is a
-well-formedness error that no CIM-tolerant reader notices, while every conforming XML parser
-refuses the document at byte 2.
+A model without a header gets an `md:FullModel` by default, declaring the profiles written
+and identified by a version-5 UUID derived from `Dataset::content_id()` — the same model
+always yields the same document. `WriteOptions::header` is a `HeaderSource`: supply your own
+with `WriteOptions::with_header`, or omit it with `WriteOptions::headerless` (the result is
+then not a conforming instance file). The `build_model` example shows the full write path.

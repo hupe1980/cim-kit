@@ -1,10 +1,8 @@
 //! Streaming reader for CIM/XML instance documents (IEC 61970-552).
 //!
-//! IEC 61970-552 constrains RDF/XML to a small, regular subset: a flat `rdf:RDF` root
-//! containing a header and a list of objects, where each object is a class element whose
-//! property children are either element text or a single `rdf:resource`. A purpose-built
-//! pull parser over that subset is both much faster and much simpler than a general RDF
-//! toolchain, and it never holds the document in memory.
+//! IEC 61970-552 restricts RDF/XML to a flat `rdf:RDF` root holding a header and objects
+//! whose properties are element text or one `rdf:resource`. A pull parser over that
+//! subset is faster and simpler than a general RDF toolchain and never holds the document.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -35,8 +33,7 @@ static UNKNOWN_MRID: Mrid = Mrid::nil();
 pub enum Strictness {
     /// Unknown classes and attributes are recorded as diagnostics and skipped.
     ///
-    /// The default: published models regularly carry vendor extensions, and refusing to
-    /// read them would make the library useless for real data.
+    /// The default, because published models routinely carry vendor extensions.
     #[default]
     Lenient,
     /// Unknown classes or attributes make the read fail.
@@ -53,26 +50,18 @@ pub struct ReadOptions {
     pub report_deprecated: bool,
     /// Record a diagnostic for every identifier that is not a UUID.
     pub report_non_conforming_mrids: bool,
-    /// Stop recording after this many diagnostics.
+    /// Stop recording after this many diagnostics. Zero means no limit.
     ///
-    /// Lenient reading answers a malformed document with a diagnostic rather than an
-    /// error, which means the *report* is proportional to how broken the input is: a file
-    /// whose every element is unknown produces one finding per element, each carrying
-    /// several owned strings. On a hostile or merely corrupt hundred-megabyte document
-    /// that is memory the caller never asked for. Past the cap the reader keeps reading
-    /// and stops recording, closing the report with a note saying so, so nothing is
-    /// silently truncated. Zero means no limit.
+    /// Bounds the report's memory on a corrupt or hostile document. Past the cap reading
+    /// continues and the report ends with a note saying it was truncated.
     pub max_diagnostics: usize,
     /// Stop reading after this many bytes of input. Zero means no limit.
     ///
-    /// The bytes counted are the ones the parser accepts — for a zip archive, the
-    /// *decompressed* bytes of its entries — summed across one load call, so a directory
-    /// or an archive of many entries shares one budget. Past it the read fails with
-    /// [`Error::InputTooLarge`], never with a diagnostic: what was read is not the model.
-    ///
-    /// The default, [`ReadOptions::DEFAULT_MAX_INPUT_BYTES`], is there because a dataset
-    /// grows linearly in what it accepts, so without one a 2 MB archive that inflates to
-    /// 50 GB is a request for 50 GB of memory.
+    /// Counts the bytes the parser accepts (for a zip archive, the *decompressed* bytes),
+    /// summed across one load call, so all files of a directory or archive share one
+    /// budget. Past it the read fails with [`Error::InputTooLarge`], never a diagnostic.
+    /// Defaults to [`ReadOptions::DEFAULT_MAX_INPUT_BYTES`], so a small archive that
+    /// inflates enormously cannot demand unbounded memory.
     pub max_input_bytes: u64,
 }
 
@@ -95,10 +84,8 @@ impl ReadOptions {
 
     /// How many bytes one load call accepts by default: 2 GiB.
     ///
-    /// The largest document either published conformity corpus contains is 80 MB
-    /// (`RealGrid_EQ.xml`) and the largest model set about 112 MiB, so this is roughly
-    /// eighteen times the biggest real input there is — room for merged pan-European
-    /// models, and still a bound. Raise it with [`ReadOptions::with_max_input_bytes`].
+    /// About eighteen times the largest model set in the published conformity corpora
+    /// (~112 MiB). Raise it with [`ReadOptions::with_max_input_bytes`].
     pub const DEFAULT_MAX_INPUT_BYTES: u64 = 2 << 30;
 
     /// Tolerant defaults, suitable for real-world exchange files.
@@ -136,9 +123,8 @@ impl ReadOptions {
 
 /// The input budget of one load call, shared by every document it reads.
 ///
-/// Counted where the parser *consumes* input rather than where a file is read, which is
-/// what makes it count decompressed bytes and never an archive's own claim about its
-/// sizes. It overshoots by at most one byte.
+/// Counted where the parser consumes input, so it measures decompressed bytes, never an
+/// archive's claimed sizes. Overshoots by at most one byte.
 #[derive(Debug)]
 pub(crate) struct Budget {
     limit: u64,
@@ -170,12 +156,10 @@ impl Budget {
         }
     }
 
-    /// Turn whatever error the parser surfaced into `InputTooLarge` when it was the budget
-    /// that stopped it.
+    /// Turn the parser's error into `InputTooLarge` when the budget stopped it.
     ///
-    /// quick-xml reports the refusal as its own I/O error, which the reader flattens into
-    /// a string; recognising it by a flag rather than by that string keeps the typed error
-    /// independent of either.
+    /// quick-xml surfaces the refusal as a stringified I/O error, so a flag, not the
+    /// message, identifies it.
     pub(crate) fn check<T>(&self, result: Result<T>, source: Option<&str>) -> Result<T> {
         match result {
             Err(_) if self.tripped.get() => Err(Error::InputTooLarge {
@@ -194,9 +178,8 @@ impl Budget {
 
 /// A [`BufRead`] that refuses to hand out more input once its [`Budget`] is spent.
 ///
-/// The count lives in the reader itself and is written back to the shared budget when the
-/// reader is dropped, because the parser calls `fill_buf` and `consume` for nearly every
-/// event and this is the hot path of every read.
+/// The count lives here and is written back to the budget on drop: `fill_buf`/`consume`
+/// run for nearly every event, so this is the hot path.
 pub(crate) struct Metered<'a, R> {
     inner: R,
     used: u64,
@@ -228,9 +211,8 @@ impl<R: BufRead> BufRead for Metered<'_, R> {
             self.budget.used.set(self.used);
             return Err(io::Error::other("input budget exceeded"));
         }
-        // Never offer more than one byte past the budget. An in-memory reader hands out
-        // everything it has in one slice, and a parser may take all of it in one step, so
-        // without this the overshoot would be the rest of the input rather than a byte.
+        // Offer at most one byte past the budget: an in-memory reader hands out all it
+        // has at once, and the parser may consume it in one step.
         let room = self.limit - self.used;
         let buf = self.inner.fill_buf()?;
         Ok(match usize::try_from(room) {
@@ -302,9 +284,8 @@ pub fn read_header<R: BufRead>(
 
 /// Identify which schema vintage a document is written against, reading only its root.
 ///
-/// CIM/XML names its vocabulary in the document, so the vintage is a fact to be read rather
-/// than a parameter to be guessed. Returns `None` when no compiled-in vintage recognises the
-/// namespaces — a document this build has no feature for, or not a CIM/XML document at all.
+/// Returns `None` when no compiled-in vintage recognises the namespaces: a vintage this
+/// build has no feature for, or not CIM/XML at all.
 ///
 /// ```no_run
 /// # fn main() -> cim_kit::Result<()> {
@@ -315,8 +296,8 @@ pub fn read_header<R: BufRead>(
 /// ```
 ///
 /// Only the first MiB is read: the vocabulary is declared on the root element, and
-/// [`detect_vintage`](crate::load::detect_vintage) sniffs every file of a set before
-/// loading any, so an unbounded sniff would be a second, uncounted pass over the input.
+/// [`detect_vintage`](crate::load::detect_vintage) sniffs every file before loading, so an
+/// unbounded sniff would be a second, uncounted pass over the input.
 pub fn sniff<R: BufRead>(input: R) -> Result<Option<&'static Schema>> {
     let mut reader = Reader::from_reader(input.take(SNIFF_PREFIX));
     reader.config_mut().check_end_names = false;
@@ -354,10 +335,7 @@ pub fn sniff<R: BufRead>(input: R) -> Result<Option<&'static Schema>> {
     }
 }
 
-/// Read a difference model document.
-///
-/// `options` bound it the way they bound an instance file — a change set arrives from
-/// somebody else too.
+/// Read a difference model document, bounded by `options` like any instance file.
 pub fn read_difference<R: BufRead>(
     schema: &'static Schema,
     input: R,
@@ -402,11 +380,8 @@ enum Ctx {
     DiffSubject,
     /// Inside an element whose text content is being accumulated.
     ///
-    /// Distinct from [`Ctx::Skip`] so that a value is exactly the text of *its own*
-    /// element. Without the distinction, markup nested inside a property element — which
-    /// IEC 61970-552 does not allow, and which malformed documents nonetheless contain —
-    /// donated its text to the property and ended it at the nested element's close tag,
-    /// so `<name><x>ignored</x></name>` read back as `ignored` rather than as empty.
+    /// Distinct from [`Ctx::Skip`] so a value is the text of its own element only:
+    /// `<name><x>ignored</x></name>` (nested markup, not allowed by 552) reads as empty.
     Text,
     /// Inside an element that is being skipped wholesale.
     Skip,
@@ -425,9 +400,6 @@ enum Prop {
 }
 
 /// Everything being assembled while the document is walked.
-///
-/// Kept in one place rather than threaded through the element handlers as a dozen
-/// `&mut` parameters.
 #[derive(Default)]
 struct State {
     saw_root: bool,
@@ -497,10 +469,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Report the undefined entities `attr` met in the element just handled.
-    ///
-    /// Runs for every element and almost never has anything to do, so the check is inline
-    /// and the work is not.
+    /// Report the undefined entities `attr` met in the element just handled. Hot and
+    /// almost always a no-op, so the check is inline and the work is not.
     #[inline]
     fn flush_undefined_entities(&mut self, pos: u64) {
         if !self.undefined_entities.get_mut().is_empty() {
@@ -517,12 +487,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// An attribute's value, normalized per XML 1.0 — and, like element text, with any
-    /// entity this reader does not define kept literally rather than failing the document.
-    ///
-    /// quick-xml refuses an unknown entity in an attribute outright, which made one
-    /// `&x;` in an `rdf:resource` fail a whole document that a stray `&x;` in element
-    /// text merely passed through. Neither was right: both are now kept and reported.
+    /// An attribute's value, normalized per XML 1.0, with undefined entities kept
+    /// literally and reported (as in element text) rather than failing the document.
     fn attr_value<'e>(
         &self,
         attr: &quick_xml::events::attributes::Attribute<'e>,
@@ -638,9 +604,8 @@ impl<'a> Parser<'a> {
                     let entered = self.on_open(&e, true, ctx, &mut st, pos)?;
                     self.flush_undefined_entities(pos);
                     match entered {
-                        // An object with no properties is written `<cim:Class rdf:ID="…"/>`.
-                        // It closes immediately, so commit it here — otherwise it would be
-                        // lost and would overwrite whichever object came next.
+                        // `<cim:Class rdf:ID="…"/>`: commit now, or the next object
+                        // would overwrite it.
                         Ctx::Object => {
                             if let Some(o) = st.object.take() {
                                 self.ensure_source(&mut st, &mut dataset);
@@ -651,43 +616,34 @@ impl<'a> Parser<'a> {
                         // An empty compound: `<cim:X.y rdf:parseType="Resource"/>`.
                         Ctx::Compound => self.close_compound(&mut st),
                         Ctx::DiffSubject => st.diff_subject = None,
-                        // A header with no properties: `<md:FullModel rdf:about="…"/>`.
-                        // Legal, and degenerate, but it still identifies the file — and
-                        // registering it is what gives this file's objects a source slot,
-                        // so an export can put them back in the file they came from.
+                        // `<md:FullModel rdf:about="…"/>` still identifies the file and
+                        // gives its objects a source slot.
                         Ctx::Header => self.register_header(&mut st, &mut dataset),
                         _ => {}
                     }
                     ctx = saved;
                 }
 
-                // Text belongs to the element that is accumulating it and to no other, so
-                // it is taken only in `Ctx::Text`. Anything nested inside a property
-                // element is skipped along with its content.
+                // Text is taken only in `Ctx::Text`; markup nested in a property is skipped.
                 Event::Text(t) if ctx == Ctx::Text => {
                     if let Some(p) = st.pending.as_mut() {
-                        // XML 1.0 content: decoded, and with CR and CRLF normalized to LF
-                        // as the specification requires of every conforming parser. A
-                        // value that must keep a literal CR is written as `&#13;`, which
-                        // arrives as the reference event below rather than as text.
+                        // XML 1.0: CR and CRLF normalize to LF. A literal CR is written
+                        // `&#13;` and arrives as a reference event below.
                         let text = t.xml10_content();
                         p.text.push_str(&text);
                     }
                 }
 
-                // `&amp;`, `&lt;`, `&#13;`: a reference is its own event, delivered between
-                // the text runs around it. Ignoring it does not fail — it silently deletes
-                // the character, so `A &amp; B` reads back as `A  B`. The round-trip test
-                // over XML special characters is what says otherwise.
+                // `&amp;`, `&#13;`, ...: a reference is its own event between text runs;
+                // dropping it would silently delete the character.
                 Event::GeneralRef(r) if ctx == Ctx::Text => {
                     let mut undefined = None;
                     if let Some(p) = st.pending.as_mut() {
                         match r.resolve_char_ref() {
                             // A numeric character reference: `&#13;` or `&#x0D;`.
                             Ok(Some(c)) => p.text.push(c),
-                            // A named entity. Only the five XML predefines exist here:
-                            // IEC 61970-552 documents declare no DTD, so anything else is
-                            // undefined and keeping its literal form loses least.
+                            // Only the five XML predefines exist (552 documents have no
+                            // DTD); anything else is kept literally.
                             Ok(None) | Err(_) => {
                                 let name = r.as_ref();
                                 match quick_xml::escape::resolve_predefined_entity(name) {
@@ -702,8 +658,6 @@ impl<'a> Parser<'a> {
                             }
                         }
                     }
-                    // Kept, because it loses least — and said, because keeping it is a
-                    // tolerance like any other.
                     if let Some(name) = undefined {
                         self.diag(undefined_entity(&name), pos);
                     }
@@ -716,9 +670,8 @@ impl<'a> Parser<'a> {
                 }
 
                 Event::End(_) => {
-                    // The header precedes every object, so once it closes the profiles
-                    // the file declares are known, the header can be registered with the
-                    // dataset, and objects can be attributed to both.
+                    // The header precedes every object: register it now so objects can be
+                    // attributed to its profiles and source slot.
                     if ctx == Ctx::Header {
                         self.register_header(&mut st, &mut dataset);
                     }
@@ -757,9 +710,8 @@ impl<'a> Parser<'a> {
             return Err(Error::NotCimXml("no rdf:RDF root element found".to_owned()));
         }
 
-        // A file without a header still occupies a slot, so that the slot a later file
-        // gets matches its position in `Dataset::headers`. `ensure_source` has normally
-        // claimed it already; this covers a document that declared no objects either.
+        // A headerless file still occupies a slot so later slots match `Dataset::headers`
+        // (normally `ensure_source` claimed it; this covers a file with no objects).
         if !st.header_registered
             && let Some(ds) = dataset.as_mut()
         {
@@ -778,8 +730,8 @@ impl<'a> Parser<'a> {
         {
             h.source = self.source.clone();
         }
-        // A difference is not applied here — `Dataset::apply_difference` does that — but
-        // keeping it lets a model set containing change files be written back whole.
+        // Not applied here (`Dataset::apply_difference` does that); kept so a model set
+        // with change files can be written back whole.
         if let (Some(d), Some(ds)) = (difference.as_ref(), dataset.as_mut()) {
             ds.push_difference(d.clone());
         }
@@ -792,16 +744,11 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Report, once, that this document belongs to a different schema vintage.
-    ///
-    /// The namespaces are in the document, so a mismatch is knowable at the root — where it
-    /// is one error, rather than one "unknown class" warning per element and a model with
-    /// nothing in it.
+    /// Report, once at the root, that this document belongs to a different schema vintage
+    /// (instead of one "unknown class" warning per element).
     fn check_vintage(&mut self, pos: u64) {
         let declared: Vec<&str> = self.ns.values().map(String::as_str).collect();
-        // Comparative, not absolute: the header vocabulary is shared, so every vintage
-        // scores something on every CIM/XML document. What matters is whether another one
-        // scores higher.
+        // Comparative: the shared header vocabulary gives every vintage some score.
         let Some(actual) = Schema::detect(declared.iter().copied()) else {
             return;
         };
@@ -821,12 +768,9 @@ impl<'a> Parser<'a> {
         );
     }
 
-    /// The header slot a document with no `md:FullModel` still gets.
-    ///
-    /// Named after the document it came from, and declaring the profile the caller assumed
-    /// where there is one: a file the caller has identified *is* a file of that profile,
-    /// and every export path asks the header which profiles it serves. Without this the
-    /// answer was "none", which made a headerless model export as an empty directory.
+    /// The header slot a document with no `md:FullModel` still gets: named after the
+    /// source and declaring the assumed profile, if any, since export asks the header
+    /// which profiles a file serves.
     fn placeholder_header(&self) -> ModelHeader {
         let mut h = ModelHeader::new(ModelKind::Full);
         h.source = self.source.clone();
@@ -837,11 +781,8 @@ impl<'a> Parser<'a> {
         h
     }
 
-    /// Make sure this document owns a header slot before its first object is stored.
-    ///
-    /// Objects record the file they came from as they are committed, so the slot has to
-    /// exist by then: a document with no `md:FullModel` would otherwise leave its objects
-    /// belonging to no file, and nothing to export them back into.
+    /// Make sure this document owns a header slot before its first object is stored,
+    /// since objects record their source file on commit.
     fn ensure_source(&mut self, st: &mut State, dataset: &mut Option<&mut Dataset>) {
         if st.header_registered || st.source.is_some() {
             return;
@@ -865,8 +806,7 @@ impl<'a> Parser<'a> {
         if declared != 0 {
             st.profile_mask = declared;
         }
-        // A document that names itself after its first object already has a slot; fill it
-        // in rather than describing the same file twice.
+        // A header after the first object fills the placeholder slot.
         if let Some(slot) = st.placeholder_slot.take()
             && let Some(ds) = dataset.as_mut()
         {
@@ -886,10 +826,7 @@ impl<'a> Parser<'a> {
             if h.source.is_none() {
                 h.source = self.source.clone();
             }
-            // A caller who says which profile an undeclared file holds has said what the
-            // file *is*, so the header says so too. Without this the values are attributed
-            // and the file is still not reproducible as itself: every export path asks the
-            // header which profiles it serves, and this one would answer "none".
+            // An assumed profile is what the file is; record it so export can find it.
             if h.profiles.is_empty()
                 && let Some(p) = self.options.assume_profile
             {
@@ -929,9 +866,8 @@ impl<'a> Parser<'a> {
 
     /// Store a finished object, reporting an identifier collision that is not a merge.
     ///
-    /// Two files describing the same object is normal and is how profiles compose. Two
-    /// files giving the same identifier to *unrelated* classes is a defect, because one
-    /// of them will be silently absorbed into the other.
+    /// The same object across files is how profiles compose; the same identifier on
+    /// *unrelated* classes is a defect.
     fn commit(
         &mut self,
         mut object: Object,
@@ -983,11 +919,8 @@ impl<'a> Parser<'a> {
         let qname = e.name();
         let qname = qname.as_ref();
 
-        // The root element carries every namespace binding used in the document — but XML
-        // permits them anywhere, so a declaration further down is picked up too rather
-        // than leaving everything below it unresolvable. Scanning the element's own bytes
-        // for `xmlns` first keeps that off the hot path: instance documents declare
-        // nothing after the root.
+        // Namespaces normally sit on the root, but XML allows them anywhere; a cheap byte
+        // scan for `xmlns` keeps the general case off the hot path.
         if !st.saw_root || declares_namespace(e) {
             self.collect_namespaces(e)?;
         }
@@ -1010,8 +943,7 @@ impl<'a> Parser<'a> {
                 let Some(obj) = st.object.as_ref() else {
                     return Ok(Ctx::Skip);
                 };
-                // Borrowed, not cloned: this runs once per property element, and the
-                // identifier is only needed to label a diagnostic.
+                // Borrowed, not cloned: runs once per property element.
                 let (class, mrid) = (obj.class(), obj.mrid());
                 match self.property(e, self_closing, class, mrid, pos)? {
                     Prop::Value(attr, value) => {
@@ -1069,9 +1001,8 @@ impl<'a> Parser<'a> {
             }
             Ctx::Header => self.open_in_header(e, qname, self_closing, st),
             Ctx::DiffSet => {
-                // Each statement group names its subject, either with a bare
-                // `rdf:Description` or with the class element itself. The latter carries
-                // real information: a difference may reclassify an object.
+                // The subject is a bare `rdf:Description` or a class element; the latter
+                // matters because a difference may reclassify an object.
                 let about = self.attr(e, RDF_NS, "about")?;
                 let defines = about.is_none();
                 if let Some(raw) = about.or(self.attr(e, RDF_NS, "ID")?) {
@@ -1128,10 +1059,7 @@ impl<'a> Parser<'a> {
                 });
                 Ok(Ctx::Text)
             }
-            // Markup inside a value. IEC 61970-552 property elements hold text, a single
-            // `rdf:resource`, or an inline compound — never mixed content — so this is a
-            // defect in the document. The nested element is skipped with its content
-            // rather than silently donating its text to the value around it.
+            // Markup inside a value: 552 allows no mixed content. Skip it with its content.
             Ctx::Text => {
                 let name = qname.to_owned();
                 self.diag(
@@ -1183,8 +1111,7 @@ impl<'a> Parser<'a> {
         match self.resolve(qname) {
             Resolved::Class(class) => {
                 let def = self.schema.class(class);
-                // A compound has no identity, so it cannot stand on its own; it only ever
-                // appears inside the property that holds it.
+                // A compound has no identity; it only appears inside its property.
                 if def.compound {
                     self.diag(
                         Diagnostic::error(
@@ -1260,9 +1187,6 @@ impl<'a> Parser<'a> {
         let set = match (ns == DM_NS, local.as_str()) {
             (true, "forwardDifferences") => Some(DiffSet::Forward),
             (true, "reverseDifferences") => Some(DiffSet::Reverse),
-            // Read like the other two. It used to fall through to the header-text path,
-            // whose nested markup is skipped — so a change set's preconditions were lost on
-            // the way in and absent on the way out, without a word.
             (true, "preconditions") => Some(DiffSet::Preconditions),
             _ => None,
         };
@@ -1347,9 +1271,7 @@ impl<'a> Parser<'a> {
             );
         }
 
-        // A compound is written inline, so it is recognised from the schema rather than
-        // from `rdf:parseType`: producers do omit the attribute, and the nested content
-        // is unambiguous either way.
+        // Recognised from the schema, not `rdf:parseType`, which producers omit.
         if let AttrKind::Compound(target) = def.kind {
             if self.attr(e, RDF_NS, "resource")?.is_some() {
                 self.diag(
@@ -1401,15 +1323,11 @@ impl<'a> Parser<'a> {
             let Some(raw) = raw else { continue };
             let raw = raw.trim();
             let m = Mrid::parse(raw);
-            // `rdf:ID` is an XML `NCName`, which cannot begin with a digit — the whole
-            // reason 61970-552 writes an underscore before the UUID. A file omitting it is
-            // invalid RDF/XML, and parsing strips that decoration, so the value survives
-            // and nothing downstream can tell. Writing it back conforming is the only
-            // option (D18), which makes it a repair.
+            // `rdf:ID` is an XML `NCName` (hence 552's leading underscore). One that is
+            // not gets written back conforming, which is a repair (D18).
             let unwritable_id = name == "rdf:ID" && !crate::xml::is_ncname(raw);
-            // The form report is opt-in, because published files deviate constantly and
-            // harmlessly. A repair is not that: the output differs from the input, so it is
-            // reported whether or not the caller asked about form (D56).
+            // The form report is opt-in; a repair changes the output, so it is always
+            // reported (D56).
             if unwritable_id || (self.options.report_non_conforming_mrids && !m.is_conforming()) {
                 let complaint = if unwritable_id {
                     format!(
@@ -1417,8 +1335,7 @@ impl<'a> Parser<'a> {
                         m.to_rdf_id()
                     )
                 } else if m.is_uuid() {
-                    // A UUID written without hyphens: the value is recoverable and the
-                    // reference joins, so this is about the file's form, not its meaning.
+                    // Hyphenless UUID: a matter of form, the reference still joins.
                     format!(
                         "is a UUID written without hyphens; IEC 61970-552 requires {:?}",
                         m.canonical()
@@ -1437,12 +1354,8 @@ impl<'a> Parser<'a> {
             }
             return Ok(m);
         }
-        // An object with no identifier at all still has to be *an* object. Giving them all
-        // the same empty identifier merged them into one — the second overwriting the
-        // first's values under a class it may not even share — so the document position
-        // stands in, which is unique within a file and distinct from any UUID. The value is
-        // deliberately opaque rather than a synthesized UUID: inventing a conforming
-        // identifier would hide the defect from every later check.
+        // No identifier: the document position stands in, unique per file so such objects
+        // do not merge. Deliberately not a UUID, so later checks still see the defect.
         let placeholder = match &self.source {
             Some(src) => format!("no-identifier-{src}-{pos}"),
             None => format!("no-identifier-{pos}"),
@@ -1515,12 +1428,8 @@ impl<'a> Parser<'a> {
 
     /// Commit an accumulated text value.
     fn finish_text(&mut self, mut p: PendingText, st: &mut State, pos: u64) {
-        // A character XML 1.0 cannot represent has no escaped form, so a value carrying
-        // one cannot be written back at all: the document this crate would produce is
-        // refused by every conforming parser at that byte. `quick-xml` does not enforce
-        // the `Char` production in either direction, so this is where a character arriving
-        // from a mis-encoded or corrupted source file is caught. It is dropped — the only
-        // alternative to unreadable output — and the loss is reported rather than silent.
+        // A character outside XML 1.0's `Char` has no escaped form, so it could never be
+        // written back. quick-xml does not check this; drop it here and report the loss.
         if let Some((offset, c)) = crate::xml::find_illegal(&p.text) {
             self.diag(
                 Diagnostic::warning(
@@ -1614,10 +1523,8 @@ impl<'a> Parser<'a> {
 
     /// Record the namespace bindings declared on an element.
     ///
-    /// Bindings are kept in one flat map rather than a scope stack: CIM/XML declares
-    /// everything on `rdf:RDF`, and a document that *rebinds* a prefix deeper down — as
-    /// opposed to adding one — is beyond what IEC 61970-552 describes. Adding a binding
-    /// found deeper is strictly better than leaving every element below it unresolvable.
+    /// One flat map, not a scope stack: CIM/XML declares everything on `rdf:RDF`, and
+    /// rebinding a prefix deeper down is outside 552.
     fn collect_namespaces(&mut self, e: &BytesStart<'_>) -> Result<()> {
         for attr in e.attributes().with_checks(false) {
             let attr = attr?;
@@ -1634,9 +1541,7 @@ impl<'a> Parser<'a> {
 
     /// Read an attribute by namespace and local name, expanding its prefix.
     ///
-    /// Borrows from the element where XML escaping allows, so the common case — one
-    /// `rdf:ID` or `rdf:resource` per element, repeated hundreds of thousands of times —
-    /// does not allocate.
+    /// Borrows from the element where escaping allows, so the common case does not allocate.
     fn attr<'e>(
         &self,
         e: &'e BytesStart<'_>,
@@ -1661,9 +1566,8 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// A parser failure as this crate's error: a failure to *read* stays an I/O error — the
-/// input stopped, or an archive refused to hand out more than it declared — rather than
-/// being reported as malformed XML, which it is not.
+/// A parser failure as this crate's error; a failure to *read* stays an I/O error rather
+/// than being reported as malformed XML.
 fn parse_error(e: quick_xml::Error) -> Error {
     match e {
         quick_xml::Error::Io(io) => Error::Io(io::Error::new(io.kind(), io.to_string())),

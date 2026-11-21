@@ -1,29 +1,18 @@
 //! What XML and RDF/XML can actually represent.
 //!
-//! Two constraints of the output syntaxes are not expressible in the object model, so
-//! nothing upstream of serialization enforces them and every layer downstream assumes them.
+//! Two constraints of the output syntax the object model cannot express:
 //!
-//! **Not every character can appear in an XML document.** XML 1.0 defines the `Char`
-//! production, and a character outside it — a NUL, a `SOH`, most of the C0 range — is not
-//! merely in need of escaping: there is *no* representation for it, numeric character
-//! reference included. A value carrying one makes the whole document unparseable, and
-//! `quick-xml` neither rejects it on the way in nor notices it on the way out, so a corrupt
-//! or mis-encoded source file is the only place one comes from and this is the only place
-//! it is caught.
+//! **Not every character can appear in an XML document.** A character outside XML 1.0's
+//! `Char` production (NUL, most of the C0 range) has *no* representation, not even as a
+//! character reference, and `quick-xml` checks this in neither direction.
 //!
-//! **`rdf:ID` is an XML `NCName`.** IEC 61970-552 identifiers are UUIDs, and `_` followed
-//! by a UUID is always a valid one — but this crate deliberately keeps non-conforming
-//! identifiers verbatim, and a published file may identify an object with anything at all.
-//! `rdf:ID="_http://host/EQ.xml#Sub1"` is well-formed XML, so a well-formedness check
-//! cannot see it, and is not valid RDF/XML, so every RDF toolchain rejects it. The writer
-//! asks [`identifier_form`] which of the two serializations an identifier can carry.
+//! **`rdf:ID` is an XML `NCName`.** `_` plus a UUID always is one, but a non-conforming
+//! identifier kept verbatim may not be: `rdf:ID="_http://host/EQ.xml#Sub1"` is well-formed
+//! XML and invalid RDF/XML. The writer asks [`identifier_form`] which serialization fits.
 
 /// Whether `c` is in XML 1.0's `Char` production.
 ///
-/// Everything outside it is unrepresentable rather than merely in need of escaping: XML
-/// forbids the character *and* a numeric reference to it, so a document containing one
-/// cannot be repaired by escaping. Rust's `char` cannot hold a surrogate, so the surrogate
-/// range needs no test.
+/// Rust's `char` cannot hold a surrogate, so that range needs no test.
 #[inline]
 pub const fn is_xml_char(c: char) -> bool {
     matches!(c, '\u{9}' | '\u{A}' | '\u{D}'
@@ -34,10 +23,8 @@ pub const fn is_xml_char(c: char) -> bool {
 
 /// The first character of `s` that XML 1.0 cannot represent, with its byte offset.
 ///
-/// The scan is guarded by a one-byte-per-byte test, because the answer is `None` for every
-/// value in a well-formed model and this runs on every value read and every value written.
-/// Every illegal character is either a C0 control other than tab, newline and carriage
-/// return, or one of `U+FFFE`/`U+FFFF`, whose UTF-8 encodings begin `EF BF`.
+/// Hot path, so a byte pre-scan comes first: every illegal character is a C0 control other
+/// than tab, LF and CR, or `U+FFFE`/`U+FFFF` (UTF-8 `EF BF ..`).
 pub fn find_illegal(s: &str) -> Option<(usize, char)> {
     if !s
         .bytes()
@@ -56,12 +43,9 @@ pub fn has_illegal(s: &str) -> bool {
 
 /// `s` with every character XML cannot represent removed.
 ///
-/// Borrows unchanged where there is nothing to remove, which is every value in a
-/// well-formed model. Removal is the only option available: the characters concerned have
-/// no escaped form, so the choice is between dropping them and writing a document nothing
-/// can read. The loss is reported rather than silent — the reader raises
-/// [`Rule::IllegalXmlCharacter`](crate::Rule::IllegalXmlCharacter) where the value enters,
-/// and [`validate`](mod@crate::validate) raises it for a value already in the store.
+/// Borrows when there is nothing to remove. The loss is reported as
+/// [`Rule::IllegalXmlCharacter`](crate::Rule::IllegalXmlCharacter) by the reader and by
+/// [`validate`](mod@crate::validate).
 pub fn strip_illegal(s: &str) -> std::borrow::Cow<'_, str> {
     match has_illegal(s) {
         false => std::borrow::Cow::Borrowed(s),
@@ -136,10 +120,8 @@ pub fn is_absolute_iri(s: &str) -> bool {
 
 /// How an identifier can be written into a CIM/XML document.
 ///
-/// IEC 61970-552 identifiers are UUIDs and every UUID answers [`IdentifierForm::Name`], so
-/// this distinction is invisible on conforming input. It exists for the input that is not
-/// conforming, which this crate keeps verbatim on purpose — see `Mrid`'s documentation for
-/// why an identifier's spelling is preserved rather than normalized away.
+/// Every UUID answers [`IdentifierForm::Name`]; the other forms exist for non-conforming
+/// identifiers kept verbatim (see `Mrid`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IdentifierForm {
     /// `_<id>` is an `NCName`, so `rdf:ID`/`rdf:about="#_<id>"` are both available.

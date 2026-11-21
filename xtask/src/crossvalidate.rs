@@ -1,43 +1,15 @@
 //! Cross-validation: what *other* implementations see in what this crate writes.
 //!
-//! # The gap this closes
+//! A round trip cannot catch a misconception the writer and reader share, so two
+//! independent implementations read our output:
 //!
-//! Every check in this repository so far is written by this repository. The corpus census
-//! compares our output to the input we parsed; `check_well_formed` and `check_ntriples`
-//! judge it against grammars we implemented; even the SHACL run, which uses a real engine,
-//! is driven by shapes we selected against a graph we produced. All of it can be true while
-//! `cim-kit` misunderstands CGMES in a way that is *internally consistent* — a writer and a
-//! reader that share a misconception agree with each other perfectly, and a round trip is
-//! exactly the test that cannot see one.
+//! * **PowSyBl** (Java) imports the original files and our re-export of them; the
+//!   equipment counts and identifier sets must be identical.
+//! * **rdflib** (Python) parses the RDF export and reports what is in it, including the
+//!   histogram of literal datatypes `src/rdf.rs` exists to produce.
 //!
-//! The only way out is an implementation that does not share our assumptions. Two run here,
-//! in two languages, neither of them ours:
-//!
-//! * **PowSyBl** (Java, LF Energy) imports a CGMES model set into its own network object
-//!   model. It is asked what it found in the *original* published files and what it found
-//!   in `cim-kit`'s re-export of them. The two answers must be identical — same counts of
-//!   every kind of equipment, and the same set of identifiers. That is the strongest
-//!   statement available about a serializer: *a different implementation cannot tell our
-//!   output apart from the input.*
-//! * **rdflib** (Python) parses the RDF export. Not with our N-Triples grammar checker, and
-//!   not to validate shapes, but to build a graph and report what is in it — including the
-//!   histogram of literal datatypes, which is the specific claim `src/rdf.rs` exists to
-//!   make and the one thing no other check in the repository would notice losing.
-//!
-//! # Why containers, and why not testcontainers
-//!
-//! Containers, because a cross-validation is worth nothing if the reference implementation
-//! drifts: a pinned image makes a failure *our* regression rather than the other project's
-//! release notes. They also mean a contributor needs Docker and neither a JDK nor a Python
-//! environment.
-//!
-//! Not `testcontainers`, which is built for something else. It manages the lifecycle of
-//! *service* containers — a database to connect to, with a dynamic port and a readiness
-//! probe — and its value is the waiting and the port mapping. What happens here is a batch
-//! process over a mounted directory that writes JSON to stdout and exits: there is no port,
-//! no readiness, and nothing to wait for that `docker run --rm` does not already do. Adding
-//! it would put a dependency tree behind a call to `docker run` that this module makes in
-//! one line.
+//! Both run in pinned Docker images (`docker run --rm`), so a failure is our regression,
+//! and contributors need neither a JDK nor Python.
 //!
 //! ```text
 //! cargo xtask crossvalidate                    # MicroGrid Type 1, the default
@@ -50,25 +22,19 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-/// A *complete* model set, deliberately: the assembled MicroGrid carries its own boundary,
-/// so PowSyBl builds a network with resolved tie lines rather than a bag of dangling ones.
-/// Pointing at a parent directory instead would load several authorities' models at once
-/// and cross-validate an assembly no exchange ever produces.
+/// The assembled MicroGrid, which carries its own boundary, so PowSyBl resolves tie lines.
 const DEFAULT_MODEL: &str = "concepts/references/test-models/cas-3.0.3/\
     CGMES_ConformityAssessmentScheme_TestConfigurations_v3-0-3/v3.0/\
     MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged";
 
-/// Image tags. Pinned by content in the sense that the Dockerfiles pin their dependencies;
-/// the tag only has to be stable enough not to collide with anything else on the machine.
+/// Local image tags; the Dockerfiles pin the dependencies.
 const POWSYBL_IMAGE: &str = "cim-kit-crossvalidate-powsybl:local";
 const RDFLIB_IMAGE: &str = "cim-kit-crossvalidate-rdflib:local";
 
 /// A model set as given on the command line: a directory of instance files, or the single
 /// zip archive a CGMES exchange is normally packaged as.
 ///
-/// Both shapes have to work, and not for symmetry: ENTSO-E ships the CGMES 3.0 conformity
-/// configurations as directories and the CGMES 2.4.15 ones as archives, so covering both
-/// vintages means covering both shapes.
+/// CGMES 3.0 conformity configurations ship as directories, 2.4.15 ones as archives.
 struct Input {
     /// The directory to mount into the container.
     mount: PathBuf,
@@ -219,15 +185,8 @@ fn rdflib(root: &Path, model: &Path, tmp: &Path, vintage: &str) -> Result<bool> 
         }
     }
 
-    // Reported, not failed on: both plausible assertions here are wrong.
-    //
-    // "Every subject must be named" fails on any model carrying a postal address — a CIM
-    // *compound* has no identity, so a blank node is the only correct rendering. "A class
-    // must not appear both named and blank" fires on the published CGMES 2.4.15 MicroGrid,
-    // where 43 `CurrentLimit`s are identified by `_88240efd-…-e6b77d4bac881`: a UUID with a
-    // digit appended, which has no `urn:uuid:` form and cannot be given one without the
-    // fabrication `Mrid` exists to refuse. That model is non-conforming (`CIM0004`) and the
-    // graph is right to show it, so this is information rather than a verdict.
+    // Reported, not asserted: compounds are rightly blank nodes, and non-UUID identifiers
+    // (e.g. in the CGMES 2.4.15 MicroGrid, `CIM0004`) have no `urn:uuid:` form.
     let blank = n("subjects").saturating_sub(n("namedSubjects"));
     println!("  {:<34} {blank:>8}", "blank subjects");
     if blank > 0 {
@@ -395,11 +354,8 @@ fn cim(root: &Path, subcommand: &[&str], model: &Path, out: &Path, vintage: &str
 
 /// Read the flat JSON object the harnesses print.
 ///
-/// Deliberately a small reader rather than a JSON dependency: both harnesses emit one
-/// object of string and number values, at most one level of nesting, and the whole grammar
-/// that has to be understood is what they are documented to write. A nested object is
-/// flattened to `parent.child` keys, which is what makes rdflib's datatype histogram
-/// readable without a second shape.
+/// A small reader rather than a JSON dependency: the harnesses emit strings and numbers
+/// with at most one level of nesting, flattened here to `parent.child` keys.
 fn parse_flat_json(text: &str) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     let body = text

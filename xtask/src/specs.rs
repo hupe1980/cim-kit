@@ -10,15 +10,8 @@
 //! IEC standard *documents* (61970-301/-552/-600, …) are paywalled and are deliberately
 //! not downloaded. Nothing in the build or test pipeline may depend on them.
 //!
-//! # Why this is not a shell script any more
-//!
-//! It was one, and the shell could not do the last thing this does. The list of archives
-//! to download and the list of RDFS files [`crate::vintage`] feeds to the generator were
-//! two independent lists naming the same directories, so renaming a vintage's `rdfs_dir`
-//! left the fetch step quietly downloading into the wrong place — a failure that only
-//! showed up later as "missing …, run scripts/fetch-specs.sh", which one had just done.
-//! Here the fetch step ends by asking the vintage table whether every file it names
-//! arrived, so the two lists cannot disagree without saying so.
+//! The fetch ends by checking that every RDFS file [`crate::vintage`] names arrived, so
+//! the download list and the vintage table cannot silently disagree.
 
 use std::fs;
 use std::io::Read;
@@ -92,12 +85,7 @@ const ARTIFACTS: &[Artifact] = &[
     },
     // Public ENTSO-E technical documents.
     Artifact {
-        // v2.0.0 (CIM WG approved 2026-01-27), which is the revision the documentation
-        // cites: a reader following a citation has to land on the document this fetches,
-        // and citing a superseded revision is how a derived-source claim goes stale
-        // without anything failing (D41). It supersedes v1.1.0 and adds the chapters on
-        // cross-profile validation and on the tooling landscape that
-        // `concepts/MARKET_LANDSCAPE.md` reads.
+        // v2.0.0 (CIM WG approved 2026-01-27): the revision the documentation cites (D41).
         url: "https://eepublicdownloads.entsoe.eu/clean-documents/CIM_documents/Grid_Model_CIM/RDF-SyntaxUserGuide_v_2-0-0.pdf",
         dest: "docs/RDF-SyntaxUserGuide_v2-0-0.pdf",
         kind: Kind::File,
@@ -210,10 +198,7 @@ pub fn verify(specs: &Path) -> Result<()> {
 
 /// Note when a path the generator reads no longer exists on the library's default branch.
 ///
-/// A tag keeps resolving after upstream deletes what it pointed at, so the fetch stays green
-/// while the source of truth moves out from under it (D53). A note rather than an error:
-/// upstream reorganising is not a reason for a build to fail, and without network there is
-/// nothing to say.
+/// A tag keeps resolving after upstream deletes its target (D53). A note, not an error.
 fn check_upstream_layout(specs: &Path) {
     let repo = specs.join("application-profiles-library");
     if !repo.join(".git").is_dir() {

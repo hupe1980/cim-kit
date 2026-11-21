@@ -1,19 +1,9 @@
 //! Computing a difference model from two model states.
 //!
-//! # Why this exists
-//!
-//! IEC 61970-552 defines `dm:DifferenceModel` as the incremental form of exchange: rather
-//! than resending a whole grid model, a producer sends the statements to retract and the
-//! statements to assert. Reading, applying and writing one is
-//! [`reader::read_difference`](crate::reader::read_difference),
-//! [`Dataset::apply_difference`] and [`writer::write_difference`](crate::writer::write_difference).
-//! This module supplies the piece those three imply and none of them provides:
-//! **producing** a change set from a before and an after.
-//!
-//! It is the operation an EMS performs every time it publishes an update, and it is
-//! decidable from what the crate already holds — objects keyed by mRID, values sorted by
-//! attribute, profile provenance per value — so it costs a walk of the two models and no
-//! new machinery.
+//! IEC 61970-552's `dm:DifferenceModel` exchanges an update as statements to retract and
+//! statements to assert. [`reader::read_difference`](crate::reader::read_difference),
+//! [`Dataset::apply_difference`] and [`writer::write_difference`](crate::writer::write_difference)
+//! read, apply and write one; this module **produces** one from a before and an after.
 //!
 // An example has to name a vintage, and a vintage is a feature. See `Dataset::view`.
 #![cfg_attr(
@@ -41,23 +31,19 @@ cim_kit::writer::write_difference(SCHEMA, &change.model, out, &Default::default(
 //!
 //! Applying the result to the base reproduces the target:
 //! `base.apply_difference(&base.difference_to(&target, o).model)` leaves `base` holding
-//! every value `target` holds, and none it does not. That round trip is a test, not a
-//! claim — see `tests/difference.rs`.
+//! every value `target` holds, and none it does not (tested in `tests/difference.rs`).
 //!
 //! # What a statement-level difference cannot say
 //!
-//! Two limits are the standard's, not this implementation's, and both are reported rather
-//! than papered over:
+//! Two limits of the standard, both reported:
 //!
 //! * **An object cannot be deleted, only emptied.** `rdf:parseType="Statements"` retracts
 //!   statements; there is no statement that says "this identifier no longer denotes
-//!   anything". An object present in the base and absent from the target therefore becomes
-//!   a subject with no properties. [`Dataset::prune_empty`] removes such shells where a
-//!   consumer wants them gone.
+//!   anything". An object absent from the target becomes a subject with no properties;
+//!   [`Dataset::prune_empty`] removes such shells.
 //! * **A compound has no statement form.** `Location.mainAddress` holds a `StreetAddress`
-//!   inline, and IEC 61970-552's statement syntax has nowhere to put one. A changed
-//!   compound is reported as [`Rule::Structure`] and left out,
-//!   because emitting it as text would fabricate a value.
+//!   inline, which the statement syntax cannot carry. A changed compound is reported as
+//!   [`Rule::Structure`] and left out.
 
 use crate::dataset::{Dataset, ObjectId};
 use crate::error::{Diagnostic, Report, Rule};
@@ -74,10 +60,8 @@ use crate::value::Value;
 pub struct DiffOptions {
     /// Compare only values belonging to these profiles; zero means "everything".
     ///
-    /// Filtering follows the same rule as the CIM/XML writer
-    /// ([`Schema::effective_profiles`]), so a change set restricted to Steady State
-    /// Hypothesis contains exactly the values an SSH export would, and no equipment
-    /// changes that belong in a different file.
+    /// Filtering follows the CIM/XML writer ([`Schema::effective_profiles`]), so a change
+    /// set restricted to SSH holds exactly the values an SSH export would.
     pub profiles: ProfileMask,
     /// Header to give the change set. Without one, a minimal `dm:DifferenceModel` header
     /// is derived from the target's own headers.
@@ -142,8 +126,7 @@ impl Dataset {
         };
         out.model.header.kind = ModelKind::Difference;
 
-        // Comparing models built from different vocabularies would compare `AttrId`s that
-        // mean different things, which is worse than refusing.
+        // `AttrId`s from different vocabularies are not comparable.
         if !std::ptr::eq(schema, target.schema()) {
             out.report.push(Diagnostic::error(
                 Rule::Structure,
@@ -156,8 +139,7 @@ impl Dataset {
             return out;
         }
 
-        // mRID order, so a change set is reproducible and diffable between runs — the same
-        // reason the CIM/XML writer sorts.
+        // mRID order, so a change set is reproducible.
         for mrid in union_of_identifiers(self, target) {
             let before = self.by_mrid(&mrid);
             let after = target.by_mrid(&mrid);
@@ -177,12 +159,8 @@ impl Dataset {
                     }
                 }
                 (Some(old), Some(new)) => {
-                    // Most objects are untouched even in a large update, and comparing
-                    // their slot vectors directly is a linear scan that allocates nothing
-                    // — where the per-attribute path builds a vector per attribute. A
-                    // provenance-only difference falls through to the slow path and
-                    // correctly produces no statements, so this is a fast path and not a
-                    // second definition of equality.
+                    // Fast path for untouched objects; a provenance-only difference falls
+                    // through to the slow path and produces no statements.
                     if old.class() == new.class() && old.slots() == new.slots() {
                         continue;
                     }
@@ -196,15 +174,7 @@ impl Dataset {
             }
         }
 
-        // The other thing a statement-level difference cannot express. A changed compound
-        // is already reported; deletion was only *counted*, which left the two limits of
-        // the same syntax documented to different standards — and a caller who applies this
-        // change set and compares content identifiers finds an object that is empty rather
-        // than absent, with nothing in the report to explain it.
-        //
-        // One diagnostic rather than one per object: the count is the fact, and a report
-        // that grows with the size of the change is the thing `max_diagnostics` exists to
-        // prevent elsewhere.
+        // Deletion cannot be expressed either; one diagnostic for all, not one per object.
         if out.removed > 0 {
             out.report.push(Diagnostic::warning(
                 Rule::Structure,
@@ -238,9 +208,8 @@ impl Dataset {
                 Some(value) => into.push(Statement {
                     subject: obj.mrid().clone(),
                     class: Some(class.clone()),
-                    // A change set that introduces an object identifies it with `rdf:ID`;
-                    // one that retracts an existing object's statements refers to it with
-                    // `rdf:about`, because it is not the file that defined it.
+                    // `rdf:ID` for an object the change set introduces, `rdf:about` for
+                    // one it retracts from.
                     defines_subject: introduces,
                     predicate_ns: schema.namespace(schema.attr(slot.attr).ns).iri.to_owned(),
                     predicate: schema.attr(slot.attr).name.to_owned(),
@@ -260,10 +229,7 @@ impl Dataset {
         out: &mut DiffReport,
     ) {
         let schema = self.schema();
-        // A difference names an object's class only when it is saying something about it.
-        // IEC 61970-552 treats the type as a statement like any other, and the published
-        // conformity change sets use exactly this to replace a `LinearShuntCompensator`
-        // with a `NonlinearShuntCompensator` under one identifier.
+        // The class is named only when it changed (552 treats the type as a statement).
         let reclassified = old.class() != new.class();
         let forward_class = reclassified.then(|| qualified(schema, new.class()));
         let reverse_class = reclassified.then(|| qualified(schema, old.class()));
@@ -325,13 +291,8 @@ impl Dataset {
             }
         }
 
-        // A reclassification with no attribute change still has to be said, or applying
-        // the difference would leave the object as the class it used to be.
-        //
-        // "No attribute change" is decided from the mark taken before this object was
-        // handled, not by searching the accumulated statements: a change set can run to
-        // hundreds of thousands of statements, and re-scanning them once per object turns
-        // the whole comparison quadratic.
+        // A reclassification with no attribute change still needs a statement. Checked
+        // against the mark taken before this object, not by rescanning (quadratic).
         if reclassified && out.model.forward.len() == forward_before {
             match mrid_attribute(schema, new) {
                 Some(attr) => out.model.forward.push(Statement {
@@ -342,12 +303,8 @@ impl Dataset {
                     predicate: schema.attr(attr).name.to_owned(),
                     value: StatementValue::Literal(new.mrid().canonical()),
                 }),
-                // A statement group names its class on a property element, so a class
-                // change with no property to hang it on cannot be said at all. Every CGMES
-                // class descends from `IdentifiedObject` and so has `mRID`, which is why
-                // this is unreachable there — but "a profile is data", and a vocabulary
-                // that declares a class outside that hierarchy would otherwise lose the
-                // reclassification without a word.
+                // No property to carry the class. Unreachable for CGMES (every class has
+                // `mRID`), but possible for another vocabulary.
                 None => out.report.push(
                     Diagnostic::warning(
                         Rule::Structure,
@@ -369,13 +326,11 @@ impl Dataset {
 
     /// Remove objects that carry no values at all.
     ///
-    /// Applying a difference that retracts everything an object said leaves the identifier
-    /// behind with nothing attached, because IEC 61970-552's statement syntax has no way to
-    /// say "this object is gone". Returns how many were removed.
+    /// A difference cannot delete an object, only retract all its values; this removes the
+    /// shells left behind. Returns how many were removed.
     ///
-    /// Deliberately separate from [`Dataset::apply_difference`]: a model legitimately
-    /// contains objects described entirely by files that are not loaded, and silently
-    /// deleting those would be worse than keeping a shell.
+    /// Separate from [`Dataset::apply_difference`] because a model may legitimately hold
+    /// objects described only by files that are not loaded.
     pub fn prune_empty(&mut self) -> usize {
         let empty: Vec<ObjectId> = self
             .iter()
@@ -404,9 +359,8 @@ fn union_of_identifiers(a: &Dataset, b: &Dataset) -> Vec<Mrid> {
 
 /// Attributes either object carries, in schema order.
 ///
-/// Both slot vectors are already sorted by [`AttrId`], so this is a merge rather than a
-/// sort — and it must consider attributes the *class* does not declare, since a document
-/// may set one the profile puts elsewhere.
+/// A merge of two slot vectors sorted by [`AttrId`], including attributes the class
+/// does not declare.
 fn attributes_of_either(a: &Object, b: &Object) -> Vec<AttrId> {
     let mut out: Vec<AttrId> = a
         .slots()
@@ -421,8 +375,7 @@ fn attributes_of_either(a: &Object, b: &Object) -> Vec<AttrId> {
 
 /// Whether a stored value takes part in a comparison restricted to `profiles`.
 ///
-/// The same rule the CIM/XML writer applies — [`Schema::effective_profiles`] — so a change
-/// set restricted to a profile holds exactly what that profile's file would.
+/// The CIM/XML writer's rule, [`Schema::effective_profiles`].
 fn in_scope(schema: &Schema, slot: &Slot, profiles: ProfileMask) -> bool {
     profiles == 0 || schema.effective_profiles(slot.attr, slot.profiles) & profiles != 0
 }
@@ -445,15 +398,13 @@ fn mrid_attribute(schema: &Schema, obj: &Object) -> Option<AttrId> {
 fn statement(schema: &Schema, attr: AttrId, value: &Value) -> Option<StatementValue> {
     let kind = schema.attr(attr).kind;
     Some(match value {
-        // A reference is written the way an instance file writes one, so a consumer that
-        // reads the change set resolves it against the same model.
+        // Written as an instance file writes it, so it resolves against the same model.
         Value::Reference(m) => StatementValue::Resource(m.to_rdf_reference()),
         Value::Enum(e) => {
             let ev = schema.enum_value(*e);
             StatementValue::Resource(format!("{}{}", schema.namespace(ev.ns).iri, ev.name))
         }
-        // A compound is held inline, and `rdf:parseType="Statements"` has nowhere to put
-        // one. Reporting that is the only honest answer.
+        // `rdf:parseType="Statements"` cannot carry an inline compound.
         Value::Compound(_) => return None,
         other => StatementValue::Literal(other.to_lexical_as(lexical(schema, kind))?),
     })
@@ -484,14 +435,9 @@ fn inexpressible(schema: &Schema, mrid: &Mrid, attr: AttrId) -> Diagnostic {
 
 /// A minimal change-set header: the target's profiles, and the base as what it supersedes.
 ///
-/// `md:Model.Supersedes` names the models being *replaced* — the base — which is what lets
-/// a receiver check that it is applying the change to the model it was computed against.
-/// Every change set ENTSO-E publishes does this; this function used to list the target's
-/// models instead, so each change set claimed to replace the state it produced.
-///
-/// The identifier is derived rather than random: the same pair of models must produce the
-/// same change file every time, or a change set stops being comparable with the last one.
-/// It depends on both sides, because two bases changed into one target are two changes.
+/// `md:Model.Supersedes` names the base, so a receiver can check it applies the change to
+/// the model it was computed against. The identifier is derived from both sides, so the
+/// same pair always gives the same change file.
 fn derived_header(base: &Dataset, target: &Dataset) -> ModelHeader {
     let profiles: Vec<String> = target
         .headers()
@@ -502,9 +448,7 @@ fn derived_header(base: &Dataset, target: &Dataset) -> ModelHeader {
         |ds: &Dataset| -> Vec<Mrid> { ds.headers().iter().filter_map(|h| h.id.clone()).collect() };
     let supersedes = ids(base);
 
-    // A model loaded from files has header identifiers and they say what it is exactly; one
-    // built in memory has none, so that side falls back to what it actually contains,
-    // which costs a walk of the model but only where there is no cheaper answer.
+    // Header identifiers where loaded from files; otherwise the content identifier.
     let name_of = |ds: &Dataset, ids: Vec<Mrid>| -> String {
         if ids.is_empty() {
             ds.content_id().canonical()

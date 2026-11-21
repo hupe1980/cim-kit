@@ -4,10 +4,8 @@
 //! (EQ, SSH, SV, TP, ...). Classes and attributes are unioned across profiles and each
 //! records the set of profiles it belongs to.
 //!
-//! The union is essential rather than incidental: in CGMES the *same* object (same mRID)
-//! is described by several instance files — e.g. a `SynchronousMachine` carries its
-//! parameters in EQ and its dispatch in SSH. A single Rust type per class must therefore
-//! hold the union of all profile attributes, while serialization filters by profile.
+//! The union is essential: one object (same mRID) is described by several instance files,
+//! so a class holds every profile's attributes and serialization filters by profile.
 
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
@@ -210,13 +208,8 @@ pub struct Class {
     pub profiles: ProfileMask,
     /// Profiles whose vocabulary *defines* this class rather than merely referring to it.
     ///
-    /// A profile that only adds attributes to an object introduced elsewhere marks the
-    /// class with `cims:stereotype Description`. That is exactly the distinction
-    /// IEC 61970-552 draws between `rdf:ID` (this file introduces the object) and
-    /// `rdf:about` (this file updates an object defined elsewhere), so it decides how the
-    /// writer identifies each object. The Steady State Hypothesis profile marks every
-    /// class it touches; State Variables marks only `CsConverter` and `VsConverter`, which
-    /// is why published SV files identify `SvPowerFlow` with `rdf:ID`.
+    /// A profile that only adds to objects introduced elsewhere marks the class
+    /// `cims:stereotype Description`; this decides `rdf:ID` versus `rdf:about` on export.
     pub defined_in: ProfileMask,
     /// Profiles that declare this class `concrete`, i.e. may hold instances of it.
     pub concrete_in: ProfileMask,
@@ -296,13 +289,9 @@ impl Schema {
 
     /// How deeply compounds nest inside compounds, or the cycle that makes it unbounded.
     ///
-    /// A compound is written inline, so the reader enters one only through an attribute
-    /// the schema types as a compound, and the writers recurse into it. The depth of that
-    /// recursion is therefore a property of the vocabulary rather than of any document —
-    /// bounded today only because no published profile set declares a compound that holds
-    /// itself. This makes it a checked property: a vintage that did would let a hostile
-    /// document nest without limit, so generation refuses it. Inherited attributes count,
-    /// and so does every subclass of a range, since either may stand where it is declared.
+    /// Reader and writers recurse into compounds, so the depth is a property of the
+    /// vocabulary; a cycle would let a hostile document nest without limit, so generation
+    /// refuses it. Inherited attributes and subclasses of a range count.
     pub fn compound_depth(&self) -> Result<usize> {
         fn below(
             schema: &Schema,
@@ -640,14 +629,9 @@ fn collect_types(
             if concrete {
                 c.concrete_in |= bit;
             }
-            // `Description` marks a class this profile only *refers* to. Everything else
-            // it declares, it introduces — which is what `rdf:ID` means on export.
-            //
-            // Deliberately not also requiring `concrete` here: published models do
-            // instantiate classes their own profile declares abstract, and SmallGrid's
-            // Equipment file writes a bare `<cim:Switch rdf:ID="…">` that the Equipment
-            // vocabulary has no concrete declaration for. Refusing to call that a
-            // definition would rewrite it as `rdf:about` and change the file.
+            // Without `Description`, the profile introduces the class (`rdf:ID`). Not
+            // gated on `concrete`: published models instantiate classes their profile
+            // declares abstract (SmallGrid EQ's bare `<cim:Switch rdf:ID="…">`).
             if !stereos.contains(&"Description") {
                 c.defined_in |= bit;
             }
@@ -895,15 +879,9 @@ fn comment_of(d: &rdfs::Description) -> Option<String> {
 
 /// A profile that only annotates a class hierarchy does not define its base class either.
 ///
-/// The `Description` stereotype marks a class a profile refers to rather than introduces,
-/// but the published vocabularies apply it unevenly. Steady State Hypothesis marks all 45
-/// of the classes it touches — except `Equipment`, which it declares concrete so that
-/// `<cim:Equipment rdf:about="…">` may carry `inService` for equipment whose own class it
-/// does not declare. Taken at face value that would make SSH the file that *introduces*
-/// every such object, and every published SSH file says otherwise.
-///
-/// The signal is in the hierarchy: a profile that marks `Switch` and `ACLineSegment` as
-/// descriptions is annotating equipment, so it is not introducing `Equipment` either.
+/// SSH marks every class it touches `Description` except `Equipment`, which it declares
+/// concrete to carry `inService`. A profile whose subclasses are all descriptions is
+/// annotating the hierarchy, so it does not introduce the base class either.
 fn propagate_description(schema: &mut Schema) {
     let mut annotating: BTreeMap<Name, ProfileMask> = BTreeMap::new();
     for class in schema.classes.values() {
@@ -949,15 +927,8 @@ fn finish(schema: &mut Schema, docs: &[std::rc::Rc<rdfs::Document>]) {
     for e in schema.enums.values() {
         namespaces.insert(e.name.ns.clone());
     }
-    // What a namespace is conventionally called is stated in the vocabularies themselves,
-    // as the `xmlns:` bindings on their root elements — so ask them, rather than keeping a
-    // hand-written list that has to grow for every profile set. The list stays as the
-    // override, because for the vintages this crate ships it encodes what *instance* files
-    // use, which is what output has to match; the documents answer for everything else.
-    //
-    // Without this, ENTSO-E's Network Code vocabularies — which the design promises are a
-    // `vintage.rs` entry away — generate as `ns0` and `ns1` for namespaces their own files
-    // call `cim` and `nc`: valid output that no reader of a CIM document recognises.
+    // Prefixes come from the vocabularies' own `xmlns:` bindings; the hand-written list
+    // overrides them, since it encodes what instance files of the shipped vintages use.
     let declared = declared_prefixes(docs);
     let mut taken: BTreeSet<String> = BTreeSet::new();
     for (i, ns) in namespaces.into_iter().enumerate() {
@@ -1091,10 +1062,8 @@ mod bound_tests {
 
     /// The generator's profile bound, pinned where it can be seen next to the shift.
     ///
-    /// `ir::ProfileMask` and `cim_kit::schema::ProfileMask` have to move together: the
-    /// generator shifts by profile index into the first and emits the result into the
-    /// second. `xtask` deliberately does not depend on the crate it generates, so the two
-    /// cannot be compared by the compiler — this states the number both are expected to be.
+    /// `ir::ProfileMask` and `cim_kit::schema::ProfileMask` must match, and `xtask` does
+    /// not depend on the crate it generates, so the compiler cannot check it.
     #[test]
     fn the_profile_bound_matches_the_runtime_mask() {
         assert_eq!(MAX_PROFILES, 64);

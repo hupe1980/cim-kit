@@ -10,12 +10,9 @@ use std::hash::{Hash, Hasher};
 
 /// How an identifier was spelled in the document it came from.
 ///
-/// The distinction exists because "is this a UUID" and "is this written the way
-/// IEC 61970-552 requires" are different questions with different consequences, and
-/// conflating them costs real interoperability. A published CGMES 2.4.15 boundary file
-/// writes `rdf:ID="_1fa19c281c8f4e1eaad9e1cab70f923e"` — that *is* the UUID
-/// `1fa19c28-1c8f-4e1e-aad9-e1cab70f923e`, so it has a `urn:uuid:` form and belongs in an
-/// RDF graph as an IRI; only its spelling deviates.
+/// "Is this a UUID" and "is it spelled as IEC 61970-552 requires" are different
+/// questions: `_1fa19c281c8f4e1eaad9e1cab70f923e` (from a published CGMES 2.4.15 boundary
+/// file) *is* a UUID with a `urn:uuid:` form; only its spelling deviates.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MridForm {
     /// The hyphenated `8-4-4-4-12` form IEC 61970-552 requires.
@@ -33,19 +30,15 @@ pub enum MridForm {
 /// puts around an identifier — a leading `#`, a leading `_`, a `urn:uuid:` prefix — is
 /// stripped on parse, so `_abc`, `#_abc` and `urn:uuid:abc` all denote the same object.
 ///
-/// Stripping applies to non-conforming identifiers too. It has to: a file using
-/// `rdf:ID="_X"` and `rdf:resource="#_X"` for a non-UUID `X` would otherwise produce two
-/// distinct identifiers and every reference in it would dangle.
+/// Non-conforming identifiers are stripped too, so `rdf:ID="_X"` and `rdf:resource="#_X"`
+/// still join.
 ///
 /// # Spelling is remembered, identity is not spelled
 ///
 /// Two `Mrid`s denoting the same UUID are equal, hash alike and order alike **whatever
-/// spelling they arrived in**, so a boundary file writing `_1fa19c28…923e` and an equipment
-/// file referencing `#_1fa19c28-1c8f-…-923e` resolve to one object. The spelling is carried
-/// only so that writing the model back reproduces the document it came from:
-/// [`Mrid::to_rdf_id`] echoes the original form while [`Mrid::canonical`] and
-/// [`Mrid::to_urn`] always give the hyphenated one, which is the only form RFC 4122 and
-/// RFC 8141 define.
+/// spelling they arrived in**. The spelling is kept only for re-export:
+/// [`Mrid::to_rdf_id`] echoes it, while [`Mrid::canonical`] and [`Mrid::to_urn`] always
+/// give the hyphenated form RFC 4122 defines.
 #[derive(Clone)]
 pub struct Mrid(Repr);
 
@@ -54,12 +47,9 @@ enum Repr {
     /// A UUID value, stored as raw bytes (align 1, keeping `Mrid` at 24 bytes) with the
     /// spelling it was read in.
     ///
-    /// Two things about that spelling deviate in published files and a re-export has to
-    /// reproduce both: whether the hyphens were left out, and how the hex digits were cased.
-    /// Case is a bitmask over the 32 digit positions rather than a flag, because the CGMES
-    /// 2.4.15 boundary set is *mixed* — `_24C12434-E42B-497f-928F-119C6AE92079` has a
-    /// lower-case `497f` in otherwise upper-case hex. The `u32` costs nothing: the pointer
-    /// in the other variant already forced the alignment it pads into.
+    /// The spelling records hyphenation and per-digit case (a bitmask, since the CGMES
+    /// 2.4.15 boundary set mixes case within one UUID: `_24C12434-E42B-497f-…`). The `u32`
+    /// fits in padding the other variant already forces.
     Uuid {
         bytes: [u8; 16],
         /// Bit `i` set means hex digit `i` was written upper case.
@@ -95,12 +85,9 @@ impl Mrid {
     /// the hyphenated or the compact spelling, as well as arbitrary strings (kept verbatim,
     /// reported by [`Mrid::form`] as [`MridForm::Opaque`]).
     ///
-    /// An **absolute IRI whose fragment is a UUID** — `http://host/doc#_<uuid>` — denotes
-    /// that UUID. Producers write these when a reference crosses documents, and reading the
-    /// whole IRI as opaque text is the mistake it looks like it is not: the object is in the
-    /// model under its UUID, so the reference would dangle against an object that is right
-    /// there. Only the fragment decides; a `#` in an identifier that is not followed by a
-    /// UUID leaves the whole string opaque, so nothing is invented.
+    /// An **absolute IRI whose fragment is a UUID** (`http://host/doc#_<uuid>`, written
+    /// for cross-document references) denotes that UUID. A fragment that is not a UUID
+    /// leaves the whole string opaque.
     pub fn parse(raw: &str) -> Mrid {
         let core = strip_decoration(raw);
         if let Some(m) = parse_uuid(core) {
@@ -188,9 +175,8 @@ impl Mrid {
 
     /// The `rdf:ID` form: a leading underscore, as mandated for locally defined objects.
     ///
-    /// The underscore is required — `rdf:ID` is an XML `NCName`, which may not begin with
-    /// a digit — so it is added for non-UUID identifiers too. The identifier itself keeps
-    /// the spelling it was read with, so re-exporting a file reproduces it.
+    /// The underscore is added for non-UUID identifiers too, since an `NCName` may not
+    /// begin with a digit. The identifier keeps the spelling it was read with.
     ///
     /// Not every identifier this crate can hold has such a form: see [`Mrid::form_in_xml`].
     pub fn to_rdf_id(&self) -> String {
@@ -199,15 +185,10 @@ impl Mrid {
 
     /// Which RDF/XML serializations this identifier can carry.
     ///
-    /// A UUID always answers [`IdentifierForm::Name`](crate::xml::IdentifierForm::Name),
-    /// so this is invisible on conforming
-    /// input and exists for the input that is not. `Mrid` keeps a non-conforming
-    /// identifier verbatim on purpose — see [`MridForm`] and the
-    /// [concepts guide](https://hupe1980.github.io/cim-kit/docs/concepts/) —
-    /// and an identifier a producer chose freely need be neither an `NCName` nor an IRI.
-    /// The writer asks this rather than assuming `rdf:ID` fits, because
-    /// `rdf:ID="_http://host/EQ.xml#Sub1"` is well-formed XML and invalid RDF/XML, which
-    /// is exactly the combination a well-formedness check cannot catch.
+    /// A UUID always answers [`IdentifierForm::Name`](crate::xml::IdentifierForm::Name).
+    /// A non-conforming identifier, kept verbatim (see [`MridForm`]), may be neither an
+    /// `NCName` nor an IRI: `rdf:ID="_http://host/EQ.xml#Sub1"` is well-formed XML but
+    /// invalid RDF/XML.
     pub fn form_in_xml(&self) -> crate::xml::IdentifierForm {
         match &self.0 {
             // Every UUID, in either spelling, is a name once the underscore is added.
@@ -223,15 +204,9 @@ impl Mrid {
 
     /// The value to write into `rdf:resource` or `rdf:about`, in a form RDF/XML accepts.
     ///
-    /// [`Mrid::to_rdf_resource`]'s `#_<id>` is the right answer for a UUID and for every
-    /// other identifier that is a name — which is every identifier IEC 61970-552 permits,
-    /// so the two agree on all conforming input. They part company on the identifier this
-    /// crate keeps verbatim precisely because it is *not* conforming: an object identified
-    /// by an absolute IRI. Prefixing `#_` to one produces `#_http://host/EQ.xml#Sub1`,
-    /// which has two fragments and is not an IRI reference at all, so the document is not
-    /// valid RDF/XML — while remaining well-formed XML, which is why a well-formedness
-    /// check never noticed. Such an identifier is written as itself, which is both valid
-    /// and what the document that supplied it said.
+    /// Same as [`Mrid::to_rdf_resource`] for every name-form identifier (all conforming
+    /// input). An absolute-IRI identifier is written as itself, since `#_http://…#Sub1`
+    /// is not an IRI reference.
     pub fn to_rdf_reference(&self) -> String {
         match self.form_in_xml() {
             crate::xml::IdentifierForm::Iri => self.as_written(),
@@ -243,9 +218,7 @@ impl Mrid {
 
     /// The `urn:uuid:` form used by `md:FullModel` identifiers and by RDF subjects.
     ///
-    /// Always hyphenated: RFC 4122 defines no other lexical form for a UUID, and RFC 8141
-    /// makes the URN's namespace-specific string exactly that form. A non-UUID identifier
-    /// has no valid URN form and is returned as-is.
+    /// Always hyphenated (RFC 4122, RFC 8141). A non-UUID identifier is returned as-is.
     pub fn to_urn(&self) -> String {
         match &self.0 {
             Repr::Uuid { bytes, .. } => format!("urn:uuid:{}", format_uuid(bytes, false, 0)),
@@ -255,11 +228,8 @@ impl Mrid {
 
     /// Derive a name-based UUID (RFC 4122 version 5) from a namespace and a name.
     ///
-    /// CIM has no way to mint an identifier out of thin air, and a random one would make
-    /// every export of the same model differ from the last — which defeats the point of a
-    /// deterministic writer. A version-5 UUID is the standard answer: the same namespace
-    /// and name always give the same identifier, different names practically never
-    /// collide, and no random source or extra dependency is involved.
+    /// Deterministic: the same namespace and name always give the same identifier, with
+    /// no random source or extra dependency.
     ///
     /// ```
     /// # use cim_kit::Mrid;
@@ -328,14 +298,8 @@ fn strip_decoration(raw: &str) -> &str {
 
 /// Parse a UUID in either the hyphenated or the compact spelling, in either case.
 ///
-/// Returns the raw bytes and how they were spelled. Both deviations are accepted because
-/// published CGMES 2.4.15 files contain both — treating such identifiers as opaque text
-/// would deny them a `urn:uuid:` IRI and split an object in two when another file spells
-/// the same UUID the conforming way.
-///
-/// Case is recorded per digit, because published files really do mix it within one
-/// identifier — `_24C12434-E42B-497f-928F-119C6AE92079` is from the CGMES 2.4.15 boundary
-/// set. A single upper/lower flag rewrites such an identifier on export.
+/// Returns the raw bytes and how they were spelled, with case recorded per digit
+/// (published CGMES 2.4.15 files use both spellings and mixed case).
 fn parse_uuid(s: &str) -> Option<Repr> {
     let b = s.as_bytes();
     let compact = match b.len() {
@@ -416,11 +380,8 @@ fn format_uuid(b: &[u8; 16], compact: bool, case: u32) -> String {
 
 /// SHA-1 (FIPS 180-4), used only to derive RFC 4122 version-5 UUIDs.
 ///
-/// Vendored rather than taken as a dependency: it is forty lines, the crate's promise is a
-/// single mandatory dependency, and version-5 UUIDs are defined in terms of SHA-1 and
-/// nothing else. It is emphatically **not** offered as a hash function — SHA-1 is broken
-/// for collision resistance, which does not matter for deriving a name-based identifier
-/// and would matter for anything else.
+/// Vendored to keep a single mandatory dependency. Not for any other use: SHA-1 is broken
+/// for collision resistance.
 struct Sha1 {
     state: [u32; 5],
     buf: [u8; 64],
@@ -591,12 +552,8 @@ mod tests {
         );
     }
 
-    /// The published CGMES 2.4.15 boundary set writes UUIDs in upper-case hex —
-    /// `_1C405140-0F45-4534-9C90-F38F4905362C`. Lower-casing it on export changes every
-    /// identifier in that file, which no check inside this crate could see: the census
-    /// records the identity *style* and never the text, and the round-trip compares the
-    /// model, where identity is the sixteen bytes. PowSyBl saw it immediately, because an
-    /// IIDM identifier is the mRID string.
+    /// The CGMES 2.4.15 boundary set writes upper-case UUIDs; export must keep the text,
+    /// which tools such as PowSyBl use as the identifier.
     #[test]
     fn an_uppercase_uuid_keeps_its_case_on_export_but_not_its_identity() {
         const UPPER: &str = "1C405140-0F45-4534-9C90-F38F4905362C";

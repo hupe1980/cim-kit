@@ -1,8 +1,7 @@
 //! Loading and saving whole models.
 //!
-//! A CGMES model is a set of profile files, so the convenient unit of work is "load
-//! these files into one dataset" rather than "parse this document". This module provides
-//! that, plus difference-model application and per-profile export.
+//! A CGMES model is a set of profile files; this module loads them into one dataset,
+//! applies difference models, and exports per profile or per source file.
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
@@ -26,8 +25,7 @@ pub struct LoadReport {
     pub files: Vec<(PathBuf, Option<ModelHeader>)>,
     /// Files that could not be read, each also reported as `CIM0022`.
     ///
-    /// Non-empty means the model is missing whatever they held: it is assembled from what
-    /// could be read, which is the useful answer, but it is not the model the caller named.
+    /// Non-empty means the dataset lacks whatever those files held.
     pub failed: Vec<PathBuf>,
     pub objects_read: usize,
 }
@@ -55,14 +53,15 @@ impl Dataset {
 
     /// Load files into an existing dataset.
     ///
-    /// The files share one input budget ([`ReadOptions::max_input_bytes`]): a model set is
-    /// one load, however many files and archive entries it arrives as.
+    /// All files and archive entries share one input budget
+    /// ([`ReadOptions::max_input_bytes`]).
     ///
     /// # Errors
     ///
     /// [`Error::InputTooLarge`](crate::Error::InputTooLarge) under either strictness once
-    /// the budget is spent — the dataset then holds part of the model and must be
-    /// discarded. Under [`Strictness::Strict`], the first file that cannot be read.
+    /// the budget is spent; the dataset is then partial and must be discarded. Under
+    /// [`Strictness::Strict`], the first file that cannot be read. Otherwise an unreadable
+    /// file is reported as `CIM0022` and listed in [`LoadReport::failed`].
     pub fn load_files<I, P>(&mut self, paths: I, options: &ReadOptions) -> Result<LoadReport>
     where
         I: IntoIterator<Item = P>,
@@ -72,22 +71,14 @@ impl Dataset {
         let mut out = LoadReport::default();
         for path in paths {
             let path = path.as_ref();
-            // A model set is several files and one of them being unreadable says nothing
-            // about the rest. ENTSO-E's own quality-check corpus contains exactly that
-            // case — a six-file set whose Equipment archive holds the text `nonxmlfile` —
-            // and aborting the load answered it with a single message that did not even
-            // name the file, while the other five were never looked at. Reading is
-            // tolerant by default and this is the same rule one level up: record it, name
-            // it, carry on. `Strictness::Strict` still refuses.
+            // Lenient: one unreadable file is recorded and named, and the rest still load.
             match self.load_file_within(path, options, &budget) {
                 Ok(one) => {
                     out.report.extend(one.report);
                     out.files.extend(one.files);
                     out.objects_read += one.objects_read;
                 }
-                // Not the budget, though: a load that stopped there holds part of the model,
-                // and recording it as one more unreadable file would hand that part back
-                // as a success.
+                // Except the budget: a partial model must not pass as a success.
                 Err(e) if options.strictness == Strictness::Lenient && !budget.tripped() => {
                     out.failed.push(path.to_path_buf());
                     out.report.push(
@@ -149,8 +140,7 @@ impl Dataset {
             files: vec![(path.to_path_buf(), outcome.header.clone())],
             failed: Vec::new(),
         };
-        // The reader registers the header itself, so that each object records the file it
-        // came from while it is being read.
+        // The reader registers the header itself, so objects record their source file.
         if outcome.header.is_none() {
             report.report.push(
                 Diagnostic::warning(Rule::MalformedHeader, "file has no md:FullModel header")
@@ -162,9 +152,8 @@ impl Dataset {
 
     /// Load every instance file under a directory, in sorted order.
     ///
-    /// A CGMES model set is a directory, not a list — that is how the conformity models,
-    /// the QoCDC models and every real exchange are shipped — so this is the call most
-    /// programs actually want. Naming the files individually is [`Dataset::load`].
+    /// Model sets usually ship as directories; to name files individually use
+    /// [`Dataset::load`].
     pub fn load_dir(schema: &'static Schema, dir: impl AsRef<Path>) -> Result<Dataset> {
         let mut ds = Dataset::new(schema);
         ds.load_files(instance_files(dir.as_ref()), &ReadOptions::lenient())?;
@@ -173,22 +162,16 @@ impl Dataset {
 
     /// Load a model set, reading its vintage out of the files themselves.
     ///
-    /// The call most programs want. `path` is a directory, a zip archive or a single
-    /// instance file; the schema comes from the first document's namespace declarations, so
-    /// the caller does not have to know — or hard-code — whether a model is CGMES 3.0 or
-    /// 2.4.15.
-    ///
-    /// Use [`Dataset::load_dir`] or [`Dataset::load`] to state the vintage explicitly, which
-    /// is what a program that only ever handles one of them should do.
+    /// `path` is a directory, a zip archive or a single instance file; the schema comes
+    /// from the namespace declarations (see [`detect_vintage`]). Use [`Dataset::load_dir`]
+    /// or [`Dataset::load`] to state the vintage explicitly.
     ///
     /// # Errors
     ///
     /// [`Error::UnknownVintage`](crate::Error::UnknownVintage) when no file under `path`
-    /// declares a vocabulary this build
-    /// has a feature for — including when `path` holds no CIM input at all.
+    /// declares a vocabulary this build has a feature for, including when `path` holds no
+    /// CIM input at all.
     ///
-    // An example has to name a vintage only when it names a schema; this one does not, so
-    // it compiles under any feature set.
     /// ```no_run
     /// # fn main() -> cim_kit::Result<()> {
     /// let grid = cim_kit::Dataset::open("MicroGrid-BE")?;
@@ -232,18 +215,14 @@ impl Dataset {
     /// Apply a difference model (IEC 61970-552): check it applies to this model, remove
     /// reverse statements, then assert forward statements.
     ///
-    /// A change set is a statement about one model state, so it is refused — the report
-    /// holds one `CIM0014` error and the dataset is left unchanged — when a model its
-    /// `md:Model.Supersedes` names is neither loaded here nor an earlier change set applied
-    /// here (compared as identifiers, so spelling does not matter), or when one of its
-    /// `dm:preconditions` does not hold. A dataset with no header identifiers, or a change
-    /// set naming no base, has nothing to compare and is not checked. A caller who knows
-    /// better clears `diff.header.supersedes` or `diff.preconditions`.
+    /// Refused, with one `CIM0014` error and the dataset unchanged, when a model named in
+    /// `md:Model.Supersedes` is neither loaded nor an earlier applied change set (compared
+    /// as identifiers), or when a `dm:preconditions` statement does not hold. Nothing is
+    /// checked if the dataset has no header identifiers or the change set names no base;
+    /// to skip the check, clear `diff.header.supersedes` or `diff.preconditions`.
     ///
-    /// Past that gate, statements naming objects or properties the schema does not know are
-    /// reported and skipped rather than aborting the whole application, and a retraction
-    /// that does not hold is a warning: published change sets reconcile files that
-    /// disagree, so it is evidence rather than grounds to refuse.
+    /// Otherwise, statements naming unknown classes or properties are reported and
+    /// skipped, and a retraction that does not hold is a warning, not a refusal.
     pub fn apply_difference(&mut self, diff: &DifferenceModel) -> Report {
         let schema = self.schema();
         let mut report = Report::default();
@@ -251,10 +230,8 @@ impl Dataset {
             report.push(refusal);
             return report;
         }
-        // Values a difference asserts belong to the profiles its own header declares,
-        // exactly as if they had arrived in an instance file. Without that, an export
-        // would fall back to the attribute's declaration and could file the change under
-        // a profile the change set never claimed.
+        // Asserted values belong to the profiles the change set's header declares, as if
+        // read from an instance file.
         let profiles = diff
             .header
             .profiles
@@ -262,13 +239,9 @@ impl Dataset {
             .filter_map(|iri| schema.profile_by_iri(iri))
             .fold(0, |acc, p| acc | p.mask());
 
-        // Retract, then re-type, then assert. The order matters and is the standard's own:
-        // a reverse statement talks about the object as it *was*, so it has to be applied
-        // while the object still has its old class, and a forward statement talks about
-        // what it becomes. The published conformity change sets replace a
-        // `LinearShuntCompensator` with a `NonlinearShuntCompensator` under one identifier
-        // and then set attributes only the new class has — which is exactly the case that
-        // re-typing last would get wrong.
+        // Retract, re-type, assert: reverse statements describe the object as it was,
+        // forward ones what it becomes (e.g. a `LinearShuntCompensator` turned
+        // `NonlinearShuntCompensator`, then given attributes only the new class has).
         for s in &diff.reverse {
             self.apply_statement(s, false, profiles, &mut report);
         }
@@ -333,11 +306,8 @@ impl Dataset {
 
     /// Apply class changes named by a difference's forward statements.
     ///
-    /// IEC 61970-552 treats an object's type as a statement like any other, so a
-    /// difference may replace an object's class. The published CGMES conformity tests do
-    /// exactly this, turning a `LinearShuntCompensator` into a `NonlinearShuntCompensator`
-    /// under the same identifier; the reverse statements retract the old class's
-    /// attributes and the forward ones assert the new class's.
+    /// IEC 61970-552 treats an object's type as a statement, so a difference may replace
+    /// an object's class under the same identifier.
     fn apply_reclassifications(&mut self, diff: &DifferenceModel, report: &mut Report) {
         let schema = self.schema();
         let mut seen: Vec<Mrid> = Vec::new();
@@ -368,8 +338,7 @@ impl Dataset {
             if current == target {
                 continue;
             }
-            // Only a genuine change is applied. Narrowing to a subclass is a refinement
-            // and is accepted; anything else is a reclassification worth recording.
+            // Narrowing to a subclass is a refinement; anything else is reported.
             if !schema.is_a(target, current) {
                 report.push(
                     Diagnostic::info(
@@ -385,10 +354,7 @@ impl Dataset {
                     .with_class(schema.class(target).name),
                 );
             }
-            // A sideways reclassification leaves the old class's own attributes with
-            // nowhere to live. The dataset sheds them so the model stays consistent; what
-            // went is reported here, because it is data the change set's author chose to
-            // discard and a consumer should be able to see that it happened.
+            // Attributes the new class lacks are shed; report each one.
             for slot in self.reclassify(id, target) {
                 let def = schema.attr(slot.attr);
                 report.push(
@@ -528,19 +494,9 @@ impl Dataset {
             }
         };
 
-        // The same guard the reader applies to a property element, for the same reason: a
-        // value stored under an attribute the object's class does not have is invisible
-        // afterwards — the writer emits a class's own attributes and validation checks
-        // them, so neither would ever look at it — and it would be dropped without a word
-        // on the next export. A difference statement is not more trustworthy than a
-        // document just because it arrived as a change set.
-        //
-        // Assertions only. A *retraction* of such a value is exactly how the model gets
-        // rid of one, and refusing it would strand the value it was sent to remove: the
-        // published CGMES 2.4.15 Type 4 archive has an object its Equipment file calls a
-        // `LinearShuntCompensator` and its Steady State Hypothesis file a
-        // `NonlinearShuntCompensator`, and the change set that reconciles them opens by
-        // retracting the linear attributes from what is, by then, a nonlinear object.
+        // As in the reader: never assert an attribute the object's class lacks, since
+        // writer and validation would never see it. Retractions are exempt, because
+        // retracting such a value is how a change set removes it.
         let class = self.get(id).map(|o| o.class());
         if assert
             && let Some(class) = class
@@ -588,8 +544,6 @@ impl Dataset {
         profile: ProfileId,
         header: Option<ModelHeader>,
     ) -> Result<()> {
-        // `IdStyle::Auto` decides per class whether this profile defines the object or
-        // only adds to it, which is what IEC 61970-552 means by rdf:ID versus rdf:about.
         // A caller's header wins; without one the writer derives a conforming one.
         let options = match header {
             Some(h) => WriteOptions::default().with_header(h),
@@ -611,8 +565,7 @@ impl Dataset {
     pub fn save_all_profiles(&self, dir: &Path, stem: &str) -> Result<Vec<PathBuf>> {
         std::fs::create_dir_all(dir)?;
         let mut written = Vec::new();
-        // Once for the export, not once per profile: deriving a header needs the model's
-        // content identifier, and computing that walks the whole model.
+        // Once per export, not per profile: it walks the whole model.
         let content = self.content_id();
         for cov in crate::validate::profile_coverage(self) {
             if cov.objects == 0 {
@@ -629,30 +582,20 @@ impl Dataset {
 
     /// Write the model back out as the file set it was read from.
     ///
-    /// One output file per loaded header, carrying that header, the profiles it declared
-    /// and the objects that came from it. CGMES normally exchanges Equipment, Operation
-    /// and ShortCircuit in a single file; splitting them apart would be legal but would
-    /// not reproduce the input, so this is the faithful export.
+    /// One output file per loaded header, carrying that header, its profiles and the
+    /// objects read from that file ([`Dataset::objects_from`]), so a merged model with two
+    /// Equipment files writes two. Objects built programmatically go with the first header
+    /// whose profiles can carry them.
     ///
-    /// Selecting by profile alone is not enough for a merged common grid model, where two
-    /// modelling authorities each contribute an Equipment file: every object would then
-    /// land in both. The dataset therefore records which file contributed each object —
-    /// see [`Dataset::objects_from`] — and each header writes its own. Objects built
-    /// programmatically belong to no file and go with the first header whose profiles can
-    /// carry them, rather than being dropped.
-    ///
-    /// Returns the paths written. A header without a resolvable profile is skipped and
-    /// named in the report, and the objects that came only from it are counted in
-    /// [`SaveReport::unwritten`] — this is a faithful reproduction of a file set, so where
-    /// there is no file to reproduce, nothing is invented. [`Dataset::save_all_profiles`]
-    /// is the export that always writes something.
+    /// A header without a resolvable profile is skipped and named in
+    /// [`SaveReport::skipped`]; objects only it held are counted in
+    /// [`SaveReport::unwritten`]. [`Dataset::save_all_profiles`] always writes something.
     pub fn save_as_loaded(&self, dir: &Path) -> Result<SaveReport> {
         std::fs::create_dir_all(dir)?;
         let schema = self.schema();
         let mut out = SaveReport::default();
 
-        // Objects built programmatically belong to no file; they go with the first file
-        // whose profiles can carry them, rather than being dropped.
+        // Objects built programmatically go with the first file that can carry them.
         let unsourced: Vec<crate::dataset::ObjectId> = self
             .iter()
             .filter(|(_, o)| !o.from_file())
@@ -660,9 +603,7 @@ impl Dataset {
             .collect();
         let mut unsourced_placed = false;
         let mut used_names: Vec<String> = Vec::new();
-        // Which objects reached a file. A header this schema cannot resolve a profile for
-        // writes nothing, and its objects would otherwise leave in silence — the failure
-        // this counts is a whole model exporting as an empty directory and a success.
+        // Which objects reached a file, for `SaveReport::unwritten`.
         let mut covered = vec![false; self.len()];
         let mark = |ids: &[crate::dataset::ObjectId], covered: &mut Vec<bool>| {
             for id in ids {
@@ -688,12 +629,8 @@ impl Dataset {
                 continue;
             }
 
-            // Reuse the source file name so a directory can be regenerated in place —
-            // unless another header already claimed it. Two headers can want the same
-            // name: `save_as_loaded` keeps only the final path component (a zip entry
-            // name is chosen by whoever built the archive), so a merged model assembled
-            // from `BE/EQ.xml` and `NL/EQ.xml` would otherwise write one file, silently
-            // lose an authority's equipment, and report the same path twice as written.
+            // Reuse the source file name, made unique: only the final component is kept,
+            // so `BE/EQ.xml` and `NL/EQ.xml` would otherwise collide.
             let name = unique_name(
                 header
                     .source
@@ -712,10 +649,8 @@ impl Dataset {
             };
 
             if header.kind == ModelKind::Difference {
-                // A change file holds statements, not objects, so the statements have to be
-                // matched to the header: by identifier, or failing that by the document both
-                // were read from — a `dm:DifferenceModel` with no `rdf:about` has no
-                // identifier to match on.
+                // Match the statements to this header by identifier, else by source
+                // document (a `dm:DifferenceModel` may lack `rdf:about`).
                 let diff = self
                     .differences()
                     .iter()
@@ -737,11 +672,8 @@ impl Dataset {
                 continue;
             }
 
-            // Everything the file carried, whether or not it said anything about it.
-            // Membership is recorded when the element is read; whether the object has a
-            // value in this file's profiles is an inference, and it is wrong for a shape
-            // boundary sets use constantly — `<cim:ConnectivityNode rdf:ID="_x"/>` with no
-            // property children, introduced here and described by Topology Boundary (D55).
+            // Everything the file carried, including property-less objects such as
+            // `<cim:ConnectivityNode rdf:ID="_x"/>` in boundary sets (D55).
             let mut ids: Vec<_> = self.objects_from(i).collect();
             if !unsourced_placed && !unsourced.is_empty() {
                 let before = ids.len();
@@ -767,14 +699,8 @@ impl Dataset {
 
 /// The schema vintage a set of inputs declares, taken from the first file that answers.
 ///
-/// The first file is not necessarily the one that can be read: ENTSO-E's quality-check
-/// corpus has a six-file set whose *Equipment* archive is deliberately not XML, and taking
-/// only the first answer there means reading five CGMES 2.4.15 files as CGMES 3.0 — 211
-/// unknown-class warnings and an empty model, which is what `CIM0021` exists to prevent.
-///
-/// One function rather than one per caller, because [`Dataset::open`] walked the whole list
-/// and the `cim` tool looked at exactly one, and the difference was invisible until a file
-/// that could not be read happened to come first.
+/// Files that cannot be read or are unrecognised are skipped, so one broken file does not
+/// decide the vintage of the rest.
 pub fn detect_vintage<I, P>(paths: I) -> Option<&'static Schema>
 where
     I: IntoIterator<Item = P>,
@@ -814,13 +740,7 @@ pub fn detect_file(path: &Path) -> Option<&'static Schema> {
 /// Every CIM input under `path`, sorted so that a load is reproducible.
 ///
 /// A plain file is returned as itself whatever its name; a directory is walked recursively
-/// and the files that look like CIM inputs are kept — `.xml`, and `.zip` when the `zip`
-/// feature is on, since without it an archive can only produce an error.
-///
-/// Exposed because every program that touches a model set needs it and the answer is not
-/// quite obvious: models arrive as directories, the directories nest, and the order files
-/// are read in has to be fixed for a load to be reproducible even though merging makes it
-/// otherwise immaterial.
+/// for `.xml` files, and `.zip` files when the `zip` feature is on.
 pub fn instance_files(path: impl AsRef<Path>) -> Vec<PathBuf> {
     let path = path.as_ref();
     fn looks_like_input(path: &Path) -> bool {
@@ -862,22 +782,15 @@ pub struct SaveReport {
     pub skipped: Vec<String>,
     /// Objects no output file covers.
     ///
-    /// Non-zero means the export is not the model: an object belongs to a file whose
-    /// header declares no profile — a document with no `md:FullModel` at all, for
-    /// instance — and there is nothing to reproduce it into. Reported as a number rather
-    /// than left to be inferred from an empty `written`, because a *partly* exported model
-    /// is the case that looks like success.
+    /// Non-zero means the export is incomplete: those objects came from a file whose
+    /// header declares no recognised profile (e.g. one with no `md:FullModel`).
     pub unwritten: usize,
 }
 
 /// The file name to write a header's model back to, confined to the output directory.
 ///
-/// A header's `source` is whatever named the document it was read from, and that is not
-/// always a plain file name: reading a zip archive records the *entry* name, which the
-/// archive's author chose and which may contain directory separators or `..`. Joining that
-/// onto an output directory would let an archive decide where this process writes — the
-/// classic zip-slip. Only the final component is kept, and only when it is an ordinary
-/// name.
+/// A zip entry name is chosen by the archive's author and may contain separators or `..`
+/// (zip-slip), so only the final component is kept, and only when it is an ordinary name.
 fn output_file_name(source: &str) -> Option<String> {
     let candidate = Path::new(source).file_name()?.to_str()?;
     let plain = !candidate.is_empty()
@@ -887,10 +800,8 @@ fn output_file_name(source: &str) -> Option<String> {
     plain.then(|| candidate.to_owned())
 }
 
-/// Give `name` a suffix if `used` already holds it, and record the result.
-///
-/// Not a nicety: without it a second file wanting the same name overwrites the first, and
-/// the caller is told both were written.
+/// Give `name` a suffix if `used` already holds it, and record the result, so no output
+/// file overwrites another.
 fn unique_name(name: String, used: &mut Vec<String>) -> String {
     let mut candidate = name.clone();
     let (stem, ext) = match name.rsplit_once('.') {
@@ -919,8 +830,7 @@ pub fn write_to<W: Write>(dataset: &Dataset, out: W, options: &WriteOptions) -> 
 impl Dataset {
     /// Load every CIM/XML entry in a zip archive.
     ///
-    /// CGMES model sets are routinely distributed as archives, sometimes with one
-    /// instance file per archive and sometimes with a whole model set inside one.
+    /// Entries are read in name order and share one input budget.
     pub fn load_zip(&mut self, path: &Path, options: &ReadOptions) -> Result<LoadReport> {
         self.load_zip_within(path, options, &Budget::new(options))
     }
@@ -944,8 +854,7 @@ impl Dataset {
             match name {
                 Ok(n) if n.to_ascii_lowercase().ends_with(".xml") => names.push(n.into_owned()),
                 Ok(_) => {}
-                // An entry whose name the archive cannot decode is an entry this load does
-                // not read, and that is said rather than skipped.
+                // An undecodable entry name is not read; report it.
                 Err(e) => out.report.push(
                     Diagnostic::error(
                         Rule::UnreadableFile,
@@ -961,10 +870,8 @@ impl Dataset {
             let entry = archive
                 .by_name(&name)
                 .map_err(|e| Error::Zip(format!("{name}: {e}")))?;
-            // The entry's decompressed bytes, counted as the parser takes them: the
-            // archive's own size fields are the attacker's to write.
-            // A read failure inside an entry is the archive's — zip refuses an entry that
-            // inflates past the size it declares — so it is reported as one, named.
+            // Decompressed bytes are metered as parsed; the archive's size fields are not
+            // trusted. An I/O failure inside an entry is reported as a zip error, named.
             let outcome = read_into_within(
                 self,
                 BufReader::with_capacity(1 << 16, entry),

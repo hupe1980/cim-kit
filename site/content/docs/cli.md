@@ -4,15 +4,13 @@ description = "The cim command: inspect, validate, export, convert to RDF and di
 weight = 70
 +++
 
-A library for a file format that cannot be pointed at a file is hard to evaluate. `cim` is
-seven subcommands over a model set given as files, archives or directories.
+`cim` is a thin shell over the public API: seven subcommands over a model set given as
+files, archives or directories.
 
 ```bash
 cargo install cim-kit --features cli
+brew install hupe1980/tap/cim-kit    # macOS (Apple Silicon) and Linux
 ```
-
-It adds no dependency of its own, including for argument parsing, and is a thin shell over
-the public API — so a gap in the tool is a gap in the library.
 
 ## Commands
 
@@ -27,7 +25,7 @@ the public API — so a gap in the tool is a gap in the library.
 | `cim schema` | What the built-in vintages declare |
 
 An `<input>` is a CIM/XML file, a zip archive, or a directory holding either. Several are
-loaded into **one** model, which is what a CGMES profile set is.
+loaded into **one** model.
 
 ## Options
 
@@ -56,13 +54,13 @@ loaded into **one** model, which is what a CGMES profile set is.
 | `1` | The model has errors |
 | `2` | The command was wrong, or could not do its job — including an input over `--max-input` |
 
-An input over the budget says what to type next, and writes nothing:
+An input over the budget writes nothing and says what to try:
 
 ```text
 cim: input exceeds the 2GiB input budget (2GiB read while reading EQ.xml); rerun with --max-input 8GiB, or --max-input unlimited
 ```
 
-That makes `cim validate` usable directly as a CI gate:
+`cim validate` works directly as a CI gate:
 
 ```bash
 cim validate model/ --rule CIM0007 || exit 1
@@ -95,42 +93,22 @@ $ cim info MicroGrid-Type1-NL-MAS/
 ```
 
 ```bash
-# Both vintages in one binary. The document says which it is, so this needs no flag.
+# Either vintage, detected from the document.
 cim info CGMES_v2.4.15_MicroGridTestConfiguration_T4_BE_BB_Complete_v2.zip
+cim info model/ --vintage cgmes2    # forced; a mismatch is CIM0021 and exits 1
 
 # Compute a change set, then apply it to the model it was computed against.
 cim diff before/ after/ --out change_DIFF.xml
 cim apply before/ --change change_DIFF.xml --out updated/
 
-# The change set as a document, the summary as commentary.
-cim diff before/ after/ > change_DIFF.xml
-
 # Typed RDF for a SHACL engine or a triple store.
 cim rdf model/ --out graphs/ --ntriples
 ```
 
-## Vintages
+## Output streams
 
-CIM/XML declares its vocabulary in the document, so `cim` reads the vintage off the root
-element and `--vintage` is an override rather than a requirement. Forcing the wrong one is
-reported as `CIM0021` and exits 1, because a model read against the wrong schema resolves no
-class at all — an empty model, which otherwise looks like a clean load.
-
-```bash
-cim info model/                     # detected
-cim info model/ --vintage cgmes2    # forced; a mismatch is an error, not an empty result
-```
-
-## Piping
-
-`cim` writes through a fallible writer rather than `println!`, so
-`cim info big-model/ | head` closes cleanly instead of panicking. A closed pipe is how a
-command is told it has said enough.
-
-**Standard output carries one thing at a time.** Where a command's result is a document —
-`cim diff` without `--out` — the document is the whole of stdout and everything else goes to
-stderr, so `cim diff a b > change_DIFF.xml` yields a file and `cim diff a b | xmllint --noout -`
-works. With `--out` the document is a file and the report goes to stdout instead.
-
-`cim rdf` follows the same rule: the paths it wrote go to stdout, the profiles it skipped for
-want of data go to stderr.
+- `cim diff` without `--out` writes the document alone to stdout and the summary to stderr,
+  so `cim diff a b > change_DIFF.xml` yields a file. With `--out`, the summary goes to stdout.
+- `cim rdf` writes the paths it wrote to stdout and the profiles it skipped for lack of data
+  to stderr.
+- A closed pipe (`cim info big-model/ | head`) ends the command cleanly.

@@ -7,12 +7,10 @@ weight = 10
 ## Install
 
 ```bash
-cargo add cim-kit
+cargo add cim-kit                        # the library, imported as cim_kit
+cargo install cim-kit --features cli     # the cim command line
+brew install hupe1980/tap/cim-kit        # the command line, macOS (Apple Silicon) and Linux
 ```
-
-The package is `cim-kit`; the library it provides is `cim_kit`, as Cargo's usual
-hyphen-to-underscore rule implies. (`cim` on crates.io has been taken since 2022 by an
-unrelated tool.)
 
 | Feature | Effect |
 |---|---|
@@ -24,41 +22,32 @@ unrelated tool.)
 ```bash
 cargo add cim-kit --no-default-features --features cgmes2   # only the 2.4.15 vintage
 cargo add cim-kit --features cgmes2,zip                     # both vintages, plus archives
-cargo install cim-kit --features cli                        # the command line
 ```
 
-Vintages are independent modules, so enabling only the one you need keeps compile time and
-binary size down. Both can be on at once — identifiers are per-vintage and cannot be mixed
-by accident.
+Both vintages can be enabled at once; their identifiers are separate and cannot be mixed.
 
-**You do not have to know which vintage a file is.** CIM/XML declares its vocabulary in the
-document, so `Dataset::open` reads it off the root element:
+`Dataset::open` reads the vintage off the document, so you need not know it:
 
 ```rust,no_run
 fn main() -> cim_kit::Result<()> {
-    // A directory, a zip archive or a single file — the vintage comes from the document.
+    // A directory, a zip archive or a single file.
     let grid = cim_kit::Dataset::open("MicroGrid-BE")?;
     println!("{} objects, read as {}", grid.len(), grid.schema().vintage);
     Ok(())
 }
 ```
 
-Name the vintage yourself with `Dataset::load_dir(SCHEMA, …)` when a program only ever
-handles one of them — that is a statement of intent, and it is what the rest of this guide
-does. [`reader::sniff`] answers the question alone if you want the schema without the load.
-
-Getting it wrong is quiet rather than loud: a CGMES 2.4.15 model read against the CGMES 3.0
-tables resolves no class at all, so it yields an *empty* model instead of an error. That is
-why a mismatch is reported as `CIM0021` at the root element rather than left to be inferred
-from one "unknown class" warning per element. The `cim` command line detects by default;
-`--vintage` overrides it.
+`Dataset::load_dir(SCHEMA, …)` names the vintage explicitly, as the rest of this guide does;
+[`reader::sniff`] returns the schema without loading. A model read against the wrong vintage
+resolves no class, so the mismatch is reported as `CIM0021` at the root element. The `cim`
+command line detects by default; `--vintage` overrides it.
 
 [`reader::sniff`]: https://docs.rs/cim-kit/latest/cim_kit/reader/fn.sniff.html
 
 ## Load a model
 
-A CGMES model is not a file. It is a **set** of profile files that describe the same
-objects from different angles, and in practice it arrives as a directory or a zip archive.
+A CGMES model is a **set** of profile files describing the same objects, usually delivered
+as a directory or a zip archive.
 
 ```rust,no_run
 use cim_kit::prelude::*;
@@ -67,23 +56,12 @@ use cim_kit::cgmes3::SCHEMA;
 fn main() -> cim_kit::Result<()> {
     let grid = Dataset::load_dir(SCHEMA, "MicroGrid-BE")?;
     println!("{} objects from {} files", grid.len(), grid.headers().len());
-    Ok(())
-}
-```
 
-Naming the files works too, and so does merging datasets assembled in parallel:
-
-```rust,no_run
-use cim_kit::prelude::*;
-use cim_kit::cgmes3::SCHEMA;
-
-fn main() -> cim_kit::Result<()> {
     // Name the files directly …
     let grid = Dataset::load(SCHEMA, ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"])?;
     println!("{} objects", grid.len());
 
-    // … or parse them separately and combine. Merging by mRID does not care which
-    // dataset an object arrived in, so this is the same model.
+    // … or parse them separately and merge by mRID; the result is the same model.
     let mut model = Dataset::new(SCHEMA);
     for part in cim_kit::instance_files("MicroGrid-BE") {
         model.merge(Dataset::load(SCHEMA, [part])?)?;
@@ -94,8 +72,8 @@ fn main() -> cim_kit::Result<()> {
 
 ## Navigate it
 
-Typed views are generated from the vocabulary — zero-cost wrappers over the stored object,
-carrying the documentation the standard itself carries.
+Typed views are zero-cost wrappers generated from the vocabulary, carrying the standard's
+documentation.
 
 ```rust
 use cim_kit::prelude::*;
@@ -118,12 +96,9 @@ fn report(grid: &Dataset) {
 }
 ```
 
-`view::<T>()` walks the per-class buckets of `T` and its subclasses, so asking for every
-`ACLineSegment` costs their number rather than the model's.
-
-Associations are stored as identifiers, because IEC 61970-501 serializes exactly one side
-of each. `x()` returns a `TypedRef`, `x_in(&dataset)` resolves it without allocating, and
-`InverseIndex` turns repeated reverse lookups into hash lookups — see
+`view::<T>()` visits only `T` and its subclasses. Associations are stored as identifiers:
+`x()` returns a `TypedRef`, `x_in(&dataset)` resolves it without allocating, and
+`InverseIndex` makes repeated reverse lookups hash lookups — see
 [Concepts](@/docs/concepts.md#associations-are-identifiers-not-pointers).
 
 ## Check it
@@ -142,12 +117,9 @@ fn check(grid: &Dataset) -> bool {
 ```
 
 Every finding carries a stable rule code, a severity, and the object, class, attribute and
-source file it concerns — so a pipeline can filter on a class of problem without matching
-message text. The catalogue is in [Validation](@/docs/validation.md).
+source file it concerns. The catalogue is in [Validation](@/docs/validation.md).
 
 ## From a shell
-
-Everything above has a command-line equivalent:
 
 ```bash
 cim info     MicroGrid-BE/
@@ -159,10 +131,8 @@ See [Command line](@/docs/cli.md).
 
 ## Runnable examples
 
-The repository carries four, one task each. `build_model` needs no input files at all:
-
 ```bash
-cargo run --example build_model --features cgmes3                  # build a model, write CIM/XML
+cargo run --example build_model --features cgmes3                  # build a model, write CIM/XML (no input needed)
 cargo run --example inspect     --features cgmes3 -- <model-dir>   # walk it with typed views
 cargo run --example to_rdf      --features cgmes3 -- <model-dir> EQ
 cargo run --example changes     --features cgmes3 -- <base> <target>

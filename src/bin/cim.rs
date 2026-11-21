@@ -9,16 +9,9 @@
 //! cim apply    before/ --change change_DIFF.xml --out updated/
 //! ```
 //!
-//! Everything here is a thin shell around the public API — deliberately, so that the tool
-//! cannot do something a caller of the library could not, and so that a gap in the tool is
-//! a gap in the library. It takes no dependency of its own, including for argument
-//! parsing: the grammar is seven subcommands and a handful of flags, and a parser for that
-//! is shorter than the manifest entry for a crate that would do it.
-//!
-//! Output goes through an explicit writer rather than `println!` for one reason:
-//! `println!` *panics* when its reader goes away, so `cim info big-model/ | head` — which
-//! is how anyone will actually use it — would end in a backtrace. A closed pipe is a
-//! normal way for a command to be told it has said enough.
+//! A thin shell over the public API, with no dependencies of its own (argument parsing
+//! included). Output goes through an explicit writer, not `println!`, which panics on a
+//! closed pipe (`cim info big-model/ | head`).
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -71,7 +64,7 @@ fn main() -> ExitCode {
     let mut out = io::BufWriter::new(stdout.lock());
     let code = match run(&mut out) {
         Ok(code) => code,
-        // A closed pipe is not a failure: `cim info … | head` is a normal thing to type.
+        // A closed pipe is not a failure (`cim info … | head`).
         Err(Fail::Pipe) => ExitCode::SUCCESS,
         Err(Fail::Message(m)) => {
             let _ = writeln!(io::stderr(), "cim: {m}");
@@ -91,8 +84,6 @@ fn main() -> ExitCode {
 fn run(out: &mut dyn Write) -> Result<ExitCode, Fail> {
     let args = Args::parse(std::env::args().skip(1))?;
     if args.version {
-        // The released binaries are built from the tag, so this is what says which release
-        // a downloaded `cim` came from.
         writeln!(out, "cim {}", env!("CARGO_PKG_VERSION"))?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -176,8 +167,7 @@ fn info(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
         "values",
         ds.iter().map(|(_, o)| o.len()).sum::<usize>()
     )?;
-    // Classes are looked up by local name, so the same command works on either vintage:
-    // `Substation` sits in `CIM100` in CGMES 3.0 and in `cim16` in 2.4.15.
+    // Looked up by local name, so this works on either vintage's namespace.
     for name in [
         "Substation",
         "ACLineSegment",
@@ -235,10 +225,8 @@ fn export(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
         .save_as_loaded(&dir)
         .map_err(|e| format!("writing to {}: {e}", dir.display()))?;
 
-    // `save_as_loaded` reproduces a *file set*, and an input that declared no profile has
-    // none to reproduce — every object comes back unwritten. Asked to export a model,
-    // write the model: one file per profile, with a derived header, and a note on stderr
-    // saying why the shape of the output is not the shape of the input.
+    // An input that declared no profile has no file set to reproduce: write one file per
+    // profile instead, and say so on stderr.
     if saved.unwritten > 0 && saved.written.is_empty() && !ds.is_empty() {
         let _ = writeln!(
             io::stderr(),
@@ -259,9 +247,7 @@ fn export(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
         };
     }
 
-    // `--quiet` means the same thing here as in `rdf`: the files are on disk, so listing
-    // them is a convenience rather than the result. What was *skipped* still goes to
-    // stderr, because that is the caller not getting what they asked for.
+    // `--quiet` suppresses the file list, as in `rdf`; skipped files still go to stderr.
     if !args.quiet {
         for p in &saved.written {
             writeln!(out, "{}", p.display())?;
@@ -294,12 +280,8 @@ fn rdf(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     };
     let extension = if args.ntriples { "nt" } else { "ttl" };
 
-    // One graph per profile by default, because ENTSO-E's shapes are per profile: a
-    // profile constrains a reference's target to the classes *it* declares, so a merged
-    // graph reports violations no instance file could have had. `--merged` is for a triple
-    // store, where the whole model in one graph is the point.
-    // (label, mask) pairs: one graph each. Named profiles become a *single* graph, because
-    // asking for three is asking for the file that carries all three.
+    // One graph per profile by default, since ENTSO-E's shapes are per profile; `--merged`
+    // writes the whole model as one. Named profiles together form a *single* graph.
     let graphs: Vec<(String, cim_kit::ProfileMask)> = if args.merged {
         vec![("model".to_owned(), 0)]
     } else if !args.profile.is_empty() {
@@ -317,9 +299,8 @@ fn rdf(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     let mut empty: Vec<&str> = Vec::new();
     for (name, mask) in &graphs {
         let (name, mask) = (name.as_str(), *mask);
-        // A profile the model carries no data for gets no file: a graph of nothing but the
-        // loaded files' headers reads as an export and validates as one. `--merged` is
-        // exempt — it asks for *the model*, and an empty model is a legitimate export.
+        // No file for a profile without data (headers alone would pass as an export);
+        // `--merged` is exempt.
         if mask != 0 && !cim_kit::rdf::has_content(&ds, mask) {
             empty.push(name);
             continue;
@@ -387,16 +368,13 @@ fn diff(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
             .map_err(|e| format!("{}: {e}", path.display()))?;
             writeln!(out, "{}", path.display())?;
         }
-        // No `--out`: the change set is the output, so it goes to stdout and the summary
-        // above went to stderr, which is what makes `cim diff a b > change.xml` work.
+        // No `--out`: the change set goes to stdout, the summary to stderr.
         None => {
             cim_kit::writer::write_difference(schema, &change.model, &mut *out, &Default::default())
                 .map_err(|e| e.to_string())?
         }
     }
-    // With `--out` the document is a file and stdout is free to carry the report; without it
-    // the document *is* stdout, and appending anything to it makes `cim diff a b >
-    // change.xml` produce a file no XML parser accepts.
+    // Without `--out`, stdout is the document, so the report must go to stderr.
     if !change.report.is_empty() {
         let label = "not expressible as statements";
         match &args.out {
@@ -412,15 +390,8 @@ fn diff(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
 
 /// Apply one or more change sets to a model and write the result.
 ///
-/// The counterpart of `diff`, and the half IEC 61970-552's incremental exchange is *for*:
-/// a producer sends a `dm:DifferenceModel` and the receiver applies it to the model it
-/// already holds. The library could read and apply one from the start; the tool could
-/// compute one and not apply it, which made the shell a one-way door.
-///
-/// Change sets are named with `--change` rather than found among the inputs, because the
-/// difference between "this file is part of my model" and "this file is a change to it" is
-/// the caller's to state, and getting it wrong silently writes the change set back out as
-/// though it were data.
+/// The counterpart of `diff`. Change sets are named with `--change` rather than found
+/// among the inputs: whether a file is model or change is the caller's to state.
 fn apply(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     let schema = args.schema()?;
     let dir = args.out_dir()?;
@@ -446,13 +417,11 @@ fn apply(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
                 path.display()
             )
         })?;
-        // In the order given: change sets are cumulative, and 552 makes a difference a
-        // statement about one model state.
+        // In the order given: each change set applies to the state the previous one left.
         applied.extend(ds.apply_difference(&diff));
     }
 
-    // A refused change set left the model as it was, so writing it out would hand back the
-    // input under the name of a result.
+    // A refused change set left the model unchanged; do not write it out as a result.
     let refused = applied
         .iter()
         .any(|d| d.rule == cim_kit::Rule::UnsatisfiedDependency);
@@ -461,8 +430,7 @@ fn apply(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
         return Ok(ExitCode::from(1));
     }
 
-    // Retracting everything an object said is as close to deleting it as the statement
-    // syntax gets, so the result would otherwise carry identifiers with nothing attached.
+    // Remove the empty shells a difference leaves for deleted objects.
     let pruned = ds.prune_empty();
 
     let saved = ds
@@ -524,8 +492,7 @@ fn no_vintage() -> String {
 
 /// A load error as the person at the terminal needs it.
 ///
-/// The library's message for a spent budget names the library's remedy; here the remedy is
-/// a flag, and the most useful thing to print is the value to try next.
+/// A spent budget suggests a `--max-input` value instead of the library's remedy.
 fn load_error(e: cim_kit::Error) -> String {
     match e {
         cim_kit::Error::InputTooLarge {
@@ -562,8 +529,7 @@ const SIZE_UNITS: [(&str, u64); 9] = [
 
 /// `--max-input`'s argument: an integer with an optional unit, or `unlimited`.
 ///
-/// Integers only — `1536MiB` says exactly what `1.5GiB` would, and a size that rounds is a
-/// budget nobody chose.
+/// Integers only: `1536MiB`, not `1.5GiB`.
 fn parse_size(text: &str) -> Result<u64, String> {
     let t = text.trim().to_ascii_lowercase();
     if t == "unlimited" {
@@ -707,11 +673,8 @@ impl Args {
                         .parse()
                         .map_err(|_| format!("--limit takes a number, not {v:?}"))?;
                 }
-                // Any unrecognised flag, not only a long one: a mistyped `-Q` falling
-                // through to the arm below would be taken for an input path, where
-                // `instance_files` finds nothing and says nothing, and the command would
-                // run with the flag silently ignored. A bare `-` stays available for a
-                // future "read stdin".
+                // Reject any unknown flag, short ones too, or it would be taken for an
+                // input path and silently ignored. A bare `-` is kept for a future stdin.
                 other if other.starts_with('-') && other != "-" => {
                     return Err(format!("unknown option {other:?}"));
                 }
@@ -724,9 +687,7 @@ impl Args {
 
     /// Which schema to read against: what `--vintage` says, or what the files say.
     ///
-    /// Detection is the default because the vintage is written in the document. Guessing it
-    /// from feature order gets a CGMES 2.4.15 model read against the CGMES 3.0 tables, where
-    /// no class resolves and the result is an empty model — which looks like a clean read.
+    /// Detected by default, since the documents declare it.
     fn schema(&self) -> Result<&'static Schema, String> {
         if let Some(key) = &self.vintage {
             return VINTAGES
@@ -738,8 +699,7 @@ impl Args {
                     format!("no vintage {key:?} in this build; it has {known:?}")
                 });
         }
-        // Every input until one answers, not just the first: a set whose first file
-        // cannot be read still says which vintage it is, in the next file.
+        // Every input until one answers, not just the first.
         let files: Vec<PathBuf> = self
             .inputs
             .iter()
@@ -753,11 +713,7 @@ impl Args {
 
     /// The profiles named with `--profile`, as one mask.
     ///
-    /// A set rather than one, because an instance file routinely serves several: CGMES
-    /// 2.4.15 exchanges Equipment, Operation and ShortCircuit together and its published
-    /// shapes constrain that file as a whole, so `--profile EQ --profile OP --profile SC`
-    /// has to be expressible or the graph handed to a validator is not the file it
-    /// validates.
+    /// A set, because one file may serve several (`--profile EQ --profile OP --profile SC`).
     fn profile_mask(&self, schema: &'static Schema) -> Result<cim_kit::ProfileMask, String> {
         let mut mask = 0;
         for key in &self.profile {
@@ -781,9 +737,7 @@ impl Args {
         } else {
             ReadOptions::lenient()
         };
-        // A file with no `md:FullModel` attributes its values to nothing, which is what
-        // makes it unexportable as a file set. Naming the profile is the answer the
-        // library already had and the tool did not expose.
+        // For files with no `md:FullModel`, which otherwise belong to no profile.
         if let Some(keyword) = &self.assume_profile {
             o.assume_profile = Some(profile_by_keyword(schema, keyword)?);
         }
@@ -799,8 +753,7 @@ impl Args {
             .ok_or_else(|| "this command needs --out DIR".to_owned())
     }
 
-    /// Load every input into one dataset, which is what makes a multi-profile model set a
-    /// model rather than a pile of documents.
+    /// Load every input into one dataset.
     fn load(&self, schema: &'static Schema) -> Result<(Dataset, cim_kit::Report), String> {
         if self.inputs.is_empty() {
             return Err("no inputs given; `cim --help` shows the usage".to_owned());

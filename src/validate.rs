@@ -1,10 +1,8 @@
 //! Structural validation derived from the schema.
 //!
-//! These checks are exactly the ones the RDFS vocabulary can justify: cardinality,
-//! datatype, class membership, reference targets, profile membership and identifier
-//! conformance. Semantic rules beyond the vocabulary — the ones ENTSO-E publishes as
-//! SHACL shapes — are deliberately out of scope; run those with a SHACL engine against
-//! the same data.
+//! The checks the RDFS vocabulary justifies: cardinality, datatype, class membership,
+//! reference targets, profile membership and identifier conformance. ENTSO-E's SHACL
+//! rules are out of scope; export with [`rdf`](crate::rdf) and use a SHACL engine.
 
 use std::collections::BTreeMap;
 
@@ -60,15 +58,10 @@ pub struct ValidateOptions {
     pub merge_conflicts: bool,
     /// Check that the model can actually be serialized as CIM/XML.
     ///
-    /// Two constraints of the output syntax that the object model cannot express, so
-    /// nothing else enforces them: a text value must hold only characters XML 1.0 can
-    /// represent, and an identifier must have an `rdf:ID` or `rdf:about` form. Both are
-    /// satisfied by every conforming model — every IEC 61970-552 identifier is a UUID —
-    /// and both are reachable from a mis-encoded file or from
-    /// [`Object::set`](crate::Object::set). Neither is visible to a well-formedness check
-    /// of the output: the first because `quick-xml` does not enforce the `Char`
-    /// production, the second because the document is well-formed XML and merely invalid
-    /// RDF/XML.
+    /// Text values must hold only characters XML 1.0 can represent (`CIM0019`), and
+    /// identifiers must have an `rdf:ID` or `rdf:about` form (`CIM0020`). Always true for
+    /// conforming input; reachable from a mis-encoded file or
+    /// [`Object::set`](crate::Object::set). See [`xml`](crate::xml).
     pub serializable: bool,
     /// Restrict checks to these profiles. Empty means "the profiles the headers declare",
     /// falling back to every profile the schema knows.
@@ -286,13 +279,10 @@ fn check_object(
             // derived by inverting the other side, so its absence is not a defect.
             let derived = matches!(def.kind, AttrKind::Association { .. }) && def.used_in == 0;
             if options.required_attributes && in_scope && def.mult.is_required() && !derived {
-                // Two conditions, both about having enough of the model to judge.
-                //
-                // The object must participate in a profile that declares the attribute —
-                // otherwise the data simply has not been loaded yet. And some loaded file
-                // must *define* the object's class: a Topology file that refers to a
-                // `ConnectivityNode` the Equipment file introduces carries none of its
-                // mandatory attributes, and is not supposed to.
+                // Judge only with enough of the model loaded: the object participates in
+                // a profile declaring the attribute, and some loaded file *defines* its
+                // class (a Topology file referring to an EQ `ConnectivityNode` need not
+                // carry its mandatory attributes).
                 let object_in_profile = obj.profiles() == 0 || obj.profiles() & def.profiles != 0;
                 //
                 // A class that no profile both introduces and declares concrete is never
@@ -471,16 +461,8 @@ fn check_compound_membership(
 
 /// Check that an object can be written back out as CIM/XML.
 ///
-/// The two constraints of the output syntax that the object model cannot express. Both
-/// hold for every conforming model, and both are reachable — the first from a mis-encoded
-/// source file, the second from an identifier a producer chose freely, which this crate
-/// keeps verbatim on purpose.
-///
-/// This is the same shape of check as class membership: the writer already defends itself,
-/// stripping what XML cannot hold and choosing the identifier form the syntax permits, but
-/// a defence at the exit tells the caller nothing about *why* their data changed. Here it
-/// is named, with the object it belongs to, before an export quietly differs from what was
-/// put in.
+/// The writer already strips illegal characters and picks a valid identifier form; this
+/// tells the caller, per object, before an export differs from what was put in.
 fn check_serializable(
     schema: &'static Schema,
     obj: &Object,
@@ -655,15 +637,9 @@ fn shape_of(v: &Value) -> &'static str {
 
 /// Report values whose own file declared no profile that declares the attribute.
 ///
-/// This is a header/content mismatch: a CGMES 3.0 Equipment file that carries
-/// ShortCircuit attributes should declare the ShortCircuit profile in its header. The
-/// comparison is per value against *its own* file's declaration, not against the union of
-/// everything loaded, so the finding survives having the missing profile loaded from
-/// somewhere else.
-///
-/// Findings are aggregated **per attribute**, not per value — one such mismatch can
-/// affect hundreds of thousands of values, and repeating the same finding for each is
-/// noise rather than information.
+/// A header/content mismatch (e.g. an Equipment file carrying ShortCircuit attributes
+/// without declaring that profile), checked against each value's own file, not the union.
+/// Aggregated **per attribute**, not per value.
 fn check_profile_reach(dataset: &Dataset, report: &mut Report) {
     let schema = dataset.schema();
     // Attribute -> (number of values affected, an example object).
@@ -710,13 +686,8 @@ fn check_profile_reach(dataset: &Dataset, report: &mut Report) {
 
 /// Report the disagreements that assembling the model set had to resolve.
 ///
-/// This is the one check that cannot be made from the finished dataset: merging keeps one
-/// of two contradictory values, so by the time validation runs the other is gone.
-/// [`Dataset`] therefore records the conflict as it happens and this reads it back.
-///
-/// A warning rather than an error: the model is usable and every published model set in
-/// the conformity corpus is free of these, but a change file deliberately paired with the
-/// *old* base model produces them by design, and that is a legitimate intermediate state.
+/// Read back from [`Dataset`], which records conflicts while merging. A warning, not an
+/// error: a change file loaded over its base produces them legitimately.
 fn check_merge_conflicts(dataset: &Dataset, report: &mut Report) {
     let schema = dataset.schema();
     for c in dataset.merge_conflicts() {

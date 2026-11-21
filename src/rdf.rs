@@ -1,26 +1,10 @@
 //! Standard RDF output: the profile-enriched graph, in N-Triples or Turtle.
 //!
-//! # Why this exists
-//!
-//! CIM/XML looks like RDF/XML and is not. IEC 61970-552 predates the W3C RDF/XML
-//! recommendation, and the two disagree in ways that matter: `rdf:parseType="Statements"`
-//! is not RDF syntax at all, and `rdf:ID="_<uuid>"` denotes `urn:uuid:<uuid>` rather than
-//! a fragment of the document. ENTSO-E's own interoperability reporting says so — the
-//! int:net IOP report calls CIMXML's differences from "RDFXML *defined by W3C*" gaps, and
-//! the CGMES documentation's claim that CIMXML "can be read by available RDF
-//! de-serialization software" does not hold.
-//!
-//! The second gap is larger. **CIM/XML exchanges no datatype information at all.** Every
-//! value is element text, so a reader without the profile cannot tell `1` (an integer)
-//! from `1` (a float) from `1` (a string) — and ENTSO-E's SHACL shapes constrain 3,137
-//! properties by `sh:datatype`. The 2024 int:net report puts it plainly: *"There are no
-//! open libraries to natively enhance the data based on the profile definitions"*, and
-//! lists providing one as one of three ways out.
-//!
-//! This module is that step. It writes the model as ordinary RDF with every literal
-//! carrying the XSD type the profile assigns it, so the result can be loaded by any RDF
-//! toolchain and validated directly against the SHACL shapes ENTSO-E publishes alongside
-//! the RDFS this crate is generated from.
+//! CIM/XML looks like RDF/XML and is not: `rdf:parseType="Statements"` is not RDF syntax,
+//! `rdf:ID="_<uuid>"` denotes `urn:uuid:<uuid>` rather than a document fragment, and
+//! **no datatype information is exchanged** (every value is element text). This module
+//! writes ordinary RDF with every literal typed as the profile assigns, so the graph can
+//! be loaded by any RDF toolchain and validated against ENTSO-E's SHACL shapes.
 //!
 // An example has to name a vintage, and a vintage is a feature. See `Dataset::view`.
 #![cfg_attr(
@@ -58,10 +42,8 @@ cim_kit::rdf::write(&ds, out, &RdfOptions::new(Syntax::Turtle))?;
 //!
 //! # What this is not
 //!
-//! Not an RDF store, and not a SHACL engine. It writes a graph; validating it against
-//! shapes is a job for a tool that already does that well. The structural checks this
-//! crate performs itself are in [`validate`](mod@crate::validate) and cover what the RDFS
-//! justifies without shapes.
+//! Not an RDF store and not a SHACL engine: it writes a graph. This crate's own structural
+//! checks are in [`validate`](mod@crate::validate).
 
 use std::io::Write;
 
@@ -75,17 +57,13 @@ use crate::value::Value;
 
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const XSD_NS: &str = "http://www.w3.org/2001/XMLSchema#";
-/// `rdf:type`, spelled out once. Written on every object and every compound, so it is a
-/// constant rather than a `format!` of `RDF_NS` — building it per triple allocated over a
-/// million times on a nation-scale model, twice each: once to write it and once to
-/// recognise it as the one predicate Turtle abbreviates to `a`.
+/// `rdf:type` as a constant, not a per-triple `format!` of `RDF_NS` (hot path).
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
 /// Which RDF syntax to write.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Syntax {
-    /// One triple per line, no prefixes. The line-based interchange syntax every RDF
-    /// tool reads, and the one to pipe into a validator.
+    /// One triple per line, no prefixes; every RDF tool reads it.
     #[default]
     NTriples,
     /// Prefixed and grouped by subject. The same graph, for a person to read.
@@ -98,30 +76,23 @@ pub struct RdfOptions {
     pub syntax: Syntax,
     /// Write only values belonging to these profiles; zero means "everything".
     ///
-    /// Filtering follows the same rule as the CIM/XML writer
-    /// ([`Schema::effective_profiles`]), so validating one profile's graph against that
-    /// profile's shapes sees exactly what an export of it would contain.
+    /// Filtering follows the CIM/XML writer ([`Schema::effective_profiles`]), so one
+    /// profile's graph holds exactly what that profile's export would.
     pub profiles: ProfileMask,
     /// Emit `rdf:type` for every object and compound.
     ///
-    /// On by default: SHACL shapes select their targets with `sh:targetClass`, so a graph
-    /// without types is a graph nothing applies to.
+    /// On by default: SHACL shapes select targets by `sh:targetClass`.
     pub types: bool,
     /// Emit the loaded files' `md:FullModel` headers as resources.
     ///
-    /// Restricted by [`RdfOptions::profiles`] exactly as the objects are: a graph for one
-    /// profile carries the headers of the files that *serve* it and no others, because that
-    /// is what the profile's instance file carries.
+    /// Restricted by [`RdfOptions::profiles`]: only headers of files that serve them.
     pub headers: bool,
     /// Base IRI for identifiers that are not UUIDs.
     ///
-    /// IEC 61970-552 requires a UUID and this crate keeps non-conforming identifiers
-    /// verbatim, reporting them as
-    /// [`Rule::NonConformingMrid`](crate::Rule::NonConformingMrid). Such an identifier has
-    /// no `urn:uuid:` form, and inventing one would be a lie about what the document said.
-    /// With a base set the identifier becomes `{base}{identifier}`; without one it becomes
-    /// a **blank node**, which keeps the graph's shape and its joins but gives the object
-    /// no global name.
+    /// A non-conforming identifier
+    /// ([`Rule::NonConformingMrid`](crate::Rule::NonConformingMrid)) has no `urn:uuid:`
+    /// form. With a base it becomes `{base}{identifier}`; without one, a stable **blank
+    /// node**, which keeps the joins but gives no global name.
     pub base: Option<String>,
 }
 
@@ -177,8 +148,7 @@ pub fn write<W: Write>(dataset: &Dataset, out: W, options: &RdfOptions) -> Resul
             }
         }
     }
-    // ObjectId order, which is load order: deterministic, and cheaper than sorting a
-    // nation-scale model when RDF itself defines no order over a graph.
+    // Load order: deterministic, and RDF defines no order to sort into.
     for (_, obj) in dataset.iter() {
         w.object(obj)?;
     }
@@ -196,8 +166,7 @@ pub fn to_string(dataset: &Dataset, options: &RdfOptions) -> Result<String> {
 
 /// Whether a file's header belongs in a graph restricted to `profiles`.
 ///
-/// The same question the CIM/XML export asks of a file: does this header declare a profile
-/// the export serves. A zero mask is the whole model, where every header belongs.
+/// It does when it declares a profile the export serves; a zero mask admits every header.
 fn header_serves(schema: &Schema, header: &ModelHeader, profiles: ProfileMask) -> bool {
     profiles == 0
         || header
@@ -209,13 +178,8 @@ fn header_serves(schema: &Schema, header: &ModelHeader, profiles: ProfileMask) -
 
 /// Whether an export restricted to `profiles` would describe any object at all.
 ///
-/// Lets a caller distinguish "this profile is absent from the model" from "this profile
-/// conforms" — which a check on the graph's *size* cannot, since a graph of nothing but
-/// headers runs to hundreds of lines.
-///
-/// Deliberately about objects rather than headers: a file may declare Equipment, Operation
-/// and ShortCircuit and carry no Operation attribute at all, and a header on its own is not
-/// an export of that profile.
+/// Distinguishes "profile absent from the model" from "profile conforms". Headers do not
+/// count: a file may declare a profile it carries no data for.
 pub fn has_content(dataset: &Dataset, profiles: ProfileMask) -> bool {
     let schema = dataset.schema();
     dataset
@@ -246,25 +210,14 @@ struct RdfWriter<'a, W: Write> {
 
 /// Which of a schema's namespaces may be abbreviated in Turtle, and under what name.
 ///
-/// A `@prefix` declaration is global to the document and the last one wins, so a prefix
-/// that names two different namespaces silently changes what every abbreviated name after
-/// it denotes — output that parses cleanly and means something else, which is the worst
-/// kind. Two ways that can happen, and both are live rather than theoretical once
-/// third-party profiles are generated as the design promises:
-///
-/// * a schema namespace whose conventional prefix is `rdf`, `xsd` or `md`, which this
-///   writer has already bound to the vocabularies it needs itself;
-/// * two schema namespaces that share a prefix, which the generator's fallback naming
-///   makes unlikely but does not prevent.
-///
-/// Either way the namespace is simply not abbreviated: a full IRI is always correct, and a
-/// wrong prefixed name never is.
+/// A `@prefix` bound to two namespaces silently changes meaning, so a namespace whose
+/// prefix is already taken (`rdf`, `xsd`, `md`, or another schema namespace) is written
+/// as full IRIs instead.
 fn turtle_prefixes(schema: &Schema) -> Vec<Option<&'static str>> {
     const RESERVED: [&str; 3] = ["rdf", "xsd", "md"];
     let mut out: Vec<Option<&'static str>> = Vec::with_capacity(schema.namespaces.len());
     for (i, ns) in schema.namespaces.iter().enumerate() {
-        // The vocabularies this writer declares itself keep their canonical prefixes and
-        // are not re-declared from the table.
+        // This writer's own vocabularies keep their canonical prefixes.
         if matches!(ns.iri, RDF_NS | MD_NS) {
             out.push(None);
             continue;
@@ -291,8 +244,7 @@ impl<W: Write> RdfWriter<'_, W> {
         writeln!(self.out, "@prefix rdf: <{RDF_NS}> .").map_err(Error::Io)?;
         writeln!(self.out, "@prefix xsd: <{XSD_NS}> .").map_err(Error::Io)?;
         writeln!(self.out, "@prefix md: <{MD_NS}> .").map_err(Error::Io)?;
-        // Exactly the namespaces `write_abbreviated` will use, so the document never
-        // declares a prefix it does not need or one that would shadow another.
+        // Exactly the namespaces `write_abbreviated` will use.
         for (ns, prefix) in self.schema.namespaces.iter().zip(&self.prefixes) {
             let Some(prefix) = prefix else { continue };
             writeln!(self.out, "@prefix {}: <{}> .", prefix, ns.iri).map_err(Error::Io)?;
@@ -358,12 +310,8 @@ impl<W: Write> RdfWriter<'_, W> {
 
     /// Type a header value from the header profile's own vocabulary.
     ///
-    /// The exchange header is a profile like any other — CGMES 3.0 publishes a Header AP
-    /// RDFS, and the generator reads it — so `md:Model.created` is a `DateTime`,
-    /// `md:Model.version` an `Integer` and `md:Model.profile` a `URI`, and ENTSO-E's
-    /// header shapes constrain each with the matching `sh:datatype`. Emitting them all as
-    /// plain strings, which is what hand-writing the header amounts to, fails those shapes
-    /// on every file. The schema is the single place that knows, so it is asked.
+    /// The header is a profile too (CGMES 3.0's Header AP RDFS): `md:Model.created` is a
+    /// `DateTime`, `md:Model.version` an `Integer`, and the header shapes check this.
     fn header_literal(&self, local: &str, text: &str) -> Term<'static> {
         let prim = self
             .schema
@@ -384,11 +332,8 @@ impl<W: Write> RdfWriter<'_, W> {
         let keep = |s: &crate::object::Slot| {
             profiles == 0 || self.schema.effective_profiles(s.attr, s.profiles) & profiles != 0
         };
-        // A profile's graph holds the objects that profile describes and no others.
-        // Emitting a bare `rdf:type` for an object with nothing to say in this profile
-        // would assert something the corresponding instance file never claims — and
-        // ENTSO-E's shapes check exactly that, since a profile constrains a reference's
-        // target to the classes *it* declares.
+        // Only objects this profile describes; a bare `rdf:type` would claim more than
+        // the instance file does.
         if profiles != 0 && !obj.slots().iter().any(keep) {
             return Ok(());
         }
@@ -397,9 +342,8 @@ impl<W: Write> RdfWriter<'_, W> {
         self.close_subject()?;
 
         if self.options.types {
-            // The same rule the CIM/XML writer uses to pick an element's class: a Steady
-            // State Hypothesis graph types an `ACLineSegment` as `cim:Equipment`, because
-            // that is the class SSH declares and the only one its shapes expect.
+            // The CIM/XML writer's element class: SSH types an `ACLineSegment` as
+            // `cim:Equipment`.
             let class = crate::writer::element_class(self.schema, obj, obj.class(), profiles);
             let ty = Term::Iri(self.class_iri(class));
             self.triple(&subject, RDF_TYPE, &ty)?;
@@ -418,9 +362,8 @@ impl<W: Write> RdfWriter<'_, W> {
         let def = self.schema.attr(attr);
         let predicate = format!("{}{}", self.schema.namespace(def.ns).iri, def.name);
 
-        // A compound has no identifier, which is exactly what a blank node is for. Its
-        // triples are written after the property that points at it, so the subject
-        // currently open has to be closed first.
+        // A compound is a blank node, written after the property pointing at it, so the
+        // open subject is closed first.
         if let Value::Compound(c) = value {
             self.blank += 1;
             let node = Term::Blank(format!("_:c{}", self.blank));
@@ -465,10 +408,7 @@ impl<W: Write> RdfWriter<'_, W> {
     }
 
     fn term_for_value(&self, kind: AttrKind, value: &Value) -> Term<'static> {
-        // The declared kind decides the datatype, and the stored value decides the
-        // lexical form. They can disagree — a malformed document is why `validate` has a
-        // datatype check — in which case the value is written as what it actually is,
-        // rather than being labelled with a type it does not have.
+        // The declared kind decides the datatype, the stored value the lexical form.
         match (kind, value) {
             (_, Value::Reference(m)) => self.term_for(m),
             (_, Value::Enum(e)) => {
@@ -484,10 +424,8 @@ impl<W: Write> RdfWriter<'_, W> {
     }
 
     fn literal(&self, declared: Primitive, value: &Value) -> Term<'static> {
-        // Normally the profile decides the type — that is the whole purpose here. But a
-        // document can carry something the profile does not declare (which is what
-        // `validate`'s datatype check reports), and labelling that with the declared type
-        // would assert something false. Such a value is written as what it actually is.
+        // A value that does not fit the declared type (reported by `validate`) is typed
+        // as what it actually is.
         let effective = if value.fits(declared) {
             declared
         } else {
@@ -513,8 +451,7 @@ impl<W: Write> RdfWriter<'_, W> {
                 self.out.write_all(b"\n    ")?;
                 self.subject_open = true;
             }
-            // `a` is Turtle's keyword for rdf:type, and the one abbreviation every reader
-            // of RDF expects to see.
+            // `a` is Turtle's keyword for rdf:type.
             if predicate == RDF_TYPE {
                 self.out.write_all(b"a")?;
             } else {
@@ -655,8 +592,7 @@ fn is_turtle_local_name(local: &str) -> bool {
 
 /// A stable blank-node label for a non-conforming identifier.
 ///
-/// It has to be stable rather than merely unique: every reference to the object has to
-/// produce the same label, or the graph falls apart into unconnected fragments.
+/// Stable, not merely unique, so every reference to the object joins.
 fn blank_label(id: &str) -> String {
     let plain = !id.is_empty()
         && id.starts_with(|c: char| c.is_ascii_alphanumeric())

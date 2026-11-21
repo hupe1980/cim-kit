@@ -10,8 +10,7 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  # The published crate must build and pass its own tests without the standards
-  # artifacts present, since a fresh clone has no `concepts/references/` directory.
+  # Must pass without the standards corpus, as on a fresh clone.
   build:
     name: build & unit tests
     runs-on: ubuntu-latest
@@ -21,9 +20,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      # libxml2 shares nothing with `quick-xml`, which is what makes it the parser that
-      # proves the output. Installed rather than assumed: the runner image does not ship it.
-      # `--version` so a packaging change fails here rather than inside a later script.
+      # libxml2 shares nothing with `quick-xml`, so it independently checks our output.
       - name: An XML parser that is not ours
         run: |
           sudo apt-get update -qq
@@ -37,9 +34,7 @@ jobs:
         run: cargo test --workspace --all-features
       - name: Benchmarks compile and run on synthetic data
         run: cargo bench -p cim-kit --features cgmes3
-      # `build_model` needs no input at all, so it is the one example that can be *run*
-      # without the standards corpus — and it exercises the whole write path: sparse
-      # storage, profile provenance, validation, element-class selection, derived header.
+      # `build_model` needs no input, and exercises the whole write path.
       - name: Example that needs no corpus
         run: |
           cargo run --release --example build_model --features cgmes3 > built_EQ.xml
@@ -48,21 +43,16 @@ jobs:
         run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
-      # The crate is the repository's root package, so "one published crate and nothing
-      # else" is a property of `exclude` rather than of the directory layout. `cargo
-      # package` builds the tarball standalone, which is what catches both a leak of the
-      # repository's machinery and a file the library needs but does not ship.
+      # The crate is the root package, so `exclude` decides what ships; `cargo package`
+      # builds the tarball standalone.
       - name: Published tarball is the library and nothing else
         run: |
           cargo package --allow-dirty
-          # `site/content` is shipped on purpose — its Rust examples are doctests, so
-          # leaving them out would make the tarball's own test suite unrunnable. The
-          # site's presentation is not shipped, and neither is anything else.
+          # `site/content` ships on purpose: its Rust examples are doctests.
           ! cargo package --allow-dirty --no-verify --list \
             | grep -E '^(xtask|fuzz|concepts|\.github|\.cargo)/|^site/(templates|static|public)/|^site/config'
 
-  # Each vintage must stand alone: a program targeting CGMES 3.0 should not have to
-  # compile the 2.4.15 tables, and vice versa.
+  # Each vintage must build and test on its own.
   features:
     name: feature combination ${{ matrix.features }}
     runs-on: ubuntu-latest
@@ -85,9 +75,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p cim-kit ${{ matrix.features }} --all-targets
-      # The whole suite, doctests included, not only a build: `--all-targets` does not build
-      # doctests, and a build does not notice a test gated on one feature that needs a
-      # second — which is how a zip-only test once sat in a `cgmes3`-only file.
+      # Tests too: `--all-targets` skips doctests and feature-gating mistakes in tests.
       - run: cargo test -p cim-kit ${{ matrix.features }}
 
   # Full conformance: fetch the published ENTSO-E artifacts once, check the committed
@@ -103,9 +91,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # libxml2 shares nothing with `quick-xml`, which is what makes it the parser that
-      # proves the output. Installed rather than assumed: the runner image does not ship it.
-      # `--version` so a packaging change fails here rather than inside a later script.
+      # libxml2 shares nothing with `quick-xml`, so it independently checks our output.
       - name: An XML parser that is not ours
         run: |
           sudo apt-get update -qq
@@ -122,13 +108,8 @@ jobs:
         run: cargo xtask codegen --check
       - name: Conformity corpus tests
         run: cargo test --workspace --all-features --release
-      # The command line is the crate's front door for anyone evaluating it, so it is run
-      # against real models rather than only compiled. `diff` additionally proves the
-      # computed change set is a document an XML parser that is not ours accepts, and
-      # `export` that a re-exported model set is too.
-      #
-      # `diff` runs both ways: with `--out` the document is a file, and redirected it is
-      # stdout, which must then carry the document and nothing else.
+      # Run the CLI on real models; xmllint checks `diff` and `export` output. `diff` runs
+      # with `--out` and redirected, which must give identical documents.
       - name: Command line against a published model set
         run: |
           root=concepts/references/test-models/cas-3.0.3/CGMES_ConformityAssessmentScheme_TestConfigurations_v3-0-3/v3.0
@@ -144,7 +125,6 @@ jobs:
           "$cim" diff "$base" "$model" > redirected_DIFF.xml
           xmllint --noout change_DIFF.xml redirected_DIFF.xml exported/*.xml
           cmp change_DIFF.xml redirected_DIFF.xml
-      # The examples are the library's front door, so they run against real models too.
       - name: Examples against a published model set
         run: |
           root=concepts/references/test-models/cas-3.0.3/CGMES_ConformityAssessmentScheme_TestConfigurations_v3-0-3/v3.0
@@ -156,9 +136,7 @@ jobs:
           xmllint --noout computed_DIFF.xml
       - name: Throughput against the largest published model
         run: cargo bench -p cim-kit --features cgmes3
-      # The RDF the crate emits must pass ENTSO-E's own SHACL shapes. Running SHACL is
-      # deliberately not this crate's job, so the proof is a real engine — `pyshacl` —
-      # rather than a Rust test.
+      # The RDF export must pass ENTSO-E's SHACL shapes, checked by `pyshacl`.
       - name: Install a SHACL engine
         run: pip install pyshacl
       - name: Validate every profile of the published conformity models
@@ -171,22 +149,14 @@ jobs:
             cargo xtask shacl "$root/$model"
             echo "::endgroup::"
           done
-      # CGMES 2.4.15 runs too, and today it validates nothing: every one of the ten shapes
-      # files ENTSO-E publishes for that vintage carries a property shape with two `sh:path`
-      # values, or a constraint with two `sh:in`, which SHACL forbids and a conforming engine
-      # refuses to load. The set is pinned, so this step is what notices the day one is
-      # fixed — which is the only reason to run a check that currently checks nothing.
+      # Every published CGMES 2.4.15 shapes file is currently invalid SHACL (two `sh:path`
+      # or `sh:in`), so this validates nothing; it notices when one becomes loadable.
       - name: The older vintage's shapes, and whether they have become loadable
         run: cargo xtask shacl --vintage cgmes2
 
-  # Cross-validation: implementations that are not ours, reading what we write.
-  #
-  # Every other job here checks this repository against itself — our census against our
-  # parse, our grammar checkers against our output. A writer and a reader that share a
-  # misconception agree perfectly, so none of it can rule one out. PowSyBl can: it imports
-  # CGMES through an RDF4J triple store and SPARQL, where cim-kit uses a purpose-built
-  # parser, and it must build the identical network from our re-export as from the
-  # published originals — down to a digest over every identifier.
+  # Independent implementations read what we write: PowSyBl (via RDF4J and SPARQL) must
+  # build the identical network, down to an identifier digest, from our re-export as from
+  # the published originals.
   crossvalidate:
     name: PowSyBl and rdflib read our output
     runs-on: ubuntu-latest
@@ -201,13 +171,8 @@ jobs:
           key: specs-${{ hashFiles('xtask/src/specs.rs') }}
       - name: Fetch standards artifacts
         run: cargo xtask fetch-specs
-      # The images build from scratch each run. Layer caching would need buildx wired to an
-      # external cache, which is machinery to save a Maven download on a job that already
-      # fetches the standards corpus — not worth the moving parts.
-      #
-      # The *assembled* configurations, because a single authority's IGM has no boundary
-      # set: PowSyBl cannot resolve its tie lines and builds nothing, which would make the
-      # comparison vacuous rather than failing.
+      # Assembled configurations: a single IGM has no boundary set, so PowSyBl would build
+      # nothing and the comparison would be vacuous. Images build uncached.
       - name: Cross-validate the assembled conformity models
         run: |
           root=concepts/references/test-models/cas-3.0.3/CGMES_ConformityAssessmentScheme_TestConfigurations_v3-0-3/v3.0
@@ -219,18 +184,14 @@ jobs:
             cargo xtask crossvalidate "$root/$model"
             echo "::endgroup::"
           done
-      # The older vintage too, and not for symmetry: it is the one in production use across
-      # Europe, it ships as archives rather than directories, and its boundary set is where
-      # the mixed-case identifiers live that this check was what finally caught.
+      # The production vintage, shipped as archives, with mixed-case boundary identifiers.
       - name: Cross-validate CGMES 2.4.15
         run: |
           archive=concepts/references/test-models/cas-2.0/MicroGrid/BaseCase_BC/CGMES_v2.4.15_MicroGridTestConfiguration_BC_Assembled_v2.zip
           cargo xtask crossvalidate "$archive" --vintage cgmes2
 
-  # Portability and supply chain as builds rather than claims — the properties one new
-  # dependency takes away silently. `wasm32-unknown-unknown` rather than `wasi` because it is
-  # the strict one: no filesystem, which is what a browser or edge runtime offers; the
-  # reader takes any `BufRead`, so a WASM caller feeds it bytes it already holds.
+  # Portability and supply chain. `wasm32-unknown-unknown` because it has no filesystem;
+  # the reader takes any `BufRead`.
   portability:
     name: wasm32, MSRV, licenses & advisories
     runs-on: ubuntu-latest

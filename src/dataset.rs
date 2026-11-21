@@ -38,9 +38,8 @@ pub enum LinkPolicy {
 
 /// A set of CIM objects together with the headers of the files that produced them.
 ///
-/// A dataset is the unit of real-world exchange: CGMES splits one grid model across
-/// several profile files (EQ, SSH, TP, SV, ...) that describe the *same* objects. Loading
-/// them into one dataset merges each object's attributes across profiles.
+/// CGMES splits one grid model across profile files (EQ, SSH, TP, SV, ...) that describe
+/// the *same* objects; loading them into one dataset merges attributes by mRID.
 #[derive(Debug)]
 pub struct Dataset {
     schema: &'static Schema,
@@ -49,16 +48,11 @@ pub struct Dataset {
     by_mrid: HashMap<Mrid, ObjectId>,
     /// Objects of exactly each class, indexed by [`ClassId`].
     ///
-    /// A dense vector rather than a map: a schema has a few hundred classes, so the
-    /// per-class bucket is a direct index instead of a hash lookup on every iteration.
+    /// Indexed by class: a schema has a few hundred classes, so no hash lookup.
     by_class: Vec<Vec<ObjectId>>,
     /// Where each object sits inside its class bucket, indexed by [`ObjectId`].
     ///
-    /// This is what keeps removing an object and moving it between classes O(1). Without
-    /// it both had to scan the bucket, so deleting every object of a class — an ordinary
-    /// way to filter a model — cost the square of their number, and so did loading a
-    /// Steady State Hypothesis file before its Equipment file, since every object it
-    /// carries as a generic `<cim:Equipment>` is then promoted to its real class.
+    /// Keeps removal and reclassification O(1) instead of a bucket scan.
     class_slot: Vec<u32>,
     headers: Vec<ModelHeader>,
     /// Objects each loaded file contributed, indexed by header slot.
@@ -78,15 +72,10 @@ pub struct Dataset {
 
 /// Two files disagreeing about a single-valued attribute of one object.
 ///
-/// Merging by mRID is what makes multi-profile assembly work, and for almost everything it
-/// is unambiguous: each file contributes attributes the others do not have, or repeats one
-/// with the same value. A *different* value for a single-valued attribute is neither — it
-/// is a defect in the model set, and one that has to be visible, because resolving it means
-/// discarding one of the two readings.
-///
-/// The last file read wins, so that a change file applied over a base model has the effect
-/// its author intended. Which one that is depends on load order; that the conflict happened
-/// does not, and is what [`Dataset::merge_conflicts`] reports.
+/// A defect in the model set: merging keeps one reading and discards the other. The last
+/// file read wins (so a change file over a base model behaves as intended); which one
+/// that is depends on load order, but that a conflict happened does not.
+/// [`Dataset::merge_conflicts`] lists them.
 #[derive(Clone, Debug)]
 pub struct MergeConflict {
     pub object: Mrid,
@@ -118,8 +107,7 @@ impl Dataset {
 
     /// How many merge conflicts are retained before only their number is kept.
     ///
-    /// A model set assembled from mismatched files can disagree about every object; the
-    /// cap keeps that from turning into memory proportional to the model.
+    /// Bounds memory when mismatched files disagree about every object.
     pub const MAX_CONFLICTS: usize = 1000;
 
     pub fn with_link_policy(mut self, policy: LinkPolicy) -> Dataset {
@@ -145,8 +133,7 @@ impl Dataset {
 
     /// Register a file's header and return the source slot its objects belong to.
     ///
-    /// The reader calls this before storing a file's objects, so each object is recorded
-    /// against the file it came from and an export can reproduce that file set.
+    /// Called before a file's objects are stored, so each is recorded against its file.
     pub fn push_header(&mut self, header: ModelHeader) -> usize {
         self.headers.push(header);
         self.by_source.push(Vec::new());
@@ -155,10 +142,8 @@ impl Dataset {
 
     /// Replace the header in slot `index`, keeping the objects already recorded against it.
     ///
-    /// A document that names itself only *after* its first object — legal XML, and not what
-    /// IEC 61970-552's layout suggests — claims a slot before its `md:FullModel` is read.
-    /// Pushing the real header afterwards would leave the file described twice and its
-    /// objects attached to the placeholder.
+    /// Used when a document's `md:FullModel` follows its first object, which has already
+    /// claimed a placeholder slot.
     pub fn set_header(&mut self, index: usize, header: ModelHeader) {
         if let Some(slot) = self.headers.get_mut(index) {
             *slot = header;
@@ -181,16 +166,9 @@ impl Dataset {
 
     /// Objects the file in header slot `source` contributed, in the order it listed them.
     ///
-    /// Profile provenance alone cannot say which *file* a value came from, and in a merged
-    /// common grid model that matters: two modelling authorities each contribute an
-    /// Equipment file, and writing the model back must put each authority's equipment in
-    /// its own file rather than the union in both.
-    ///
-    /// Objects since removed with [`Dataset::remove`] are skipped. The index is not
-    /// rebuilt on removal — an object appears in as many files as there are profiles
-    /// describing it, so cleaning it out would mean either a per-object source set or a
-    /// scan of every file's list — so the liveness check happens here instead, where it
-    /// costs one lookup per entry and cannot be forgotten by a caller.
+    /// Needed where profile provenance is not enough, e.g. a merged model with one
+    /// Equipment file per modelling authority. Objects since removed with
+    /// [`Dataset::remove`] are skipped (checked here, not on removal).
     pub fn objects_from(&self, source: usize) -> impl Iterator<Item = ObjectId> + '_ {
         self.by_source
             .get(source)
@@ -202,17 +180,15 @@ impl Dataset {
 
     /// Difference models read into this dataset, in load order.
     ///
-    /// A difference is not applied on load — [`Dataset::apply_difference`] does that — but
-    /// it is kept so that a model set containing change files can be written back whole.
+    /// Not applied on load ([`Dataset::apply_difference`] does that); kept so a model set
+    /// with change files can be written back whole.
     pub fn differences(&self) -> &[DifferenceModel] {
         &self.differences
     }
 
     /// The model states this dataset holds now: its headers' identifiers, less every model
     /// an applied change set superseded, plus the change sets applied. A difference file
-    /// merely *read* as part of a model set is not among them — it has not been applied —
-    /// and neither is a model a change set has replaced, which is why a second variant
-    /// computed against the same base is refused after the first.
+    /// only read, not applied, is not among them.
     pub fn model_ids(&self) -> impl Iterator<Item = &Mrid> + '_ {
         self.headers
             .iter()
@@ -270,10 +246,8 @@ impl Dataset {
 
     /// Insert an object, or merge into the existing one with the same mRID.
     ///
-    /// Merging is what makes multi-profile assembly work: when an SSH file describes an
-    /// object already known from EQ, its attributes are added rather than replacing the
-    /// object. A more specific class wins, since profiles may describe the same object
-    /// through a base class.
+    /// Attributes are added to the existing object, not replacing it. The more specific
+    /// class wins, since profiles may describe an object through a base class.
     pub fn insert(&mut self, object: Object) -> ObjectId {
         if let Some(&existing) = self.by_mrid.get(&object.mrid) {
             self.merge_into(existing, object);
@@ -291,15 +265,9 @@ impl Dataset {
     /// Absorb another dataset: its objects, its file headers, which file each object came
     /// from, and any change files it carries.
     ///
-    /// The point is assembly that is not sequential. `load_files` reads one document after
-    /// another into one dataset because the merge has to happen somewhere, but reading is
-    /// the expensive half and it is embarrassingly parallel — a model set is a handful of
-    /// independent files. With this, each can be parsed into its own dataset on its own
-    /// thread and the results combined afterwards, and the outcome is the same model:
-    /// merging by mRID is what makes multi-profile assembly work, and it does not care
-    /// which dataset an object arrived in.
+    /// Lets files be parsed in parallel, one dataset each, and combined afterwards into
+    /// the same model a sequential load produces.
     ///
-    // An example has to name a vintage, and a vintage is a feature. See `Dataset::view`.
     #[cfg_attr(
         feature = "cgmes3",
         doc = r#"
@@ -318,13 +286,10 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
 "#
     )]
     ///
-    /// One order-dependence survives, and it is the same one `load_files` has: where two
-    /// files give a single-valued attribute two different values, the later merge wins and
-    /// the discarded reading is recorded as a [`MergeConflict`]. Conflicts `other`
-    /// recorded on its own are carried over rather than lost.
+    /// As with `load_files`, a conflicting single-valued attribute takes the later value
+    /// and is recorded as a [`MergeConflict`]; conflicts `other` recorded are carried over.
     ///
-    /// Fails if the two datasets were built from different schema vintages, because their
-    /// [`AttrId`]s index different tables.
+    /// Fails if the two datasets were built from different schema vintages.
     pub fn merge(&mut self, other: Dataset) -> Result<()> {
         if !std::ptr::eq(self.schema, other.schema) {
             return Err(Error::SchemaMismatch {
@@ -342,9 +307,8 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
         self.applied.extend(other.applied);
         self.superseded.extend(other.superseded);
 
-        // `other`'s handles do not survive the move — its objects merge into whatever this
-        // dataset already holds under the same identifier — so the per-file index is
-        // rebuilt through a translation table rather than copied.
+        // `other`'s handles do not survive merging, so the per-file index is rebuilt
+        // through a translation table.
         let mut moved: Vec<Option<ObjectId>> = vec![None; other.objects.len()];
         for (i, slot) in other.objects.into_iter().enumerate() {
             if let Some(o) = slot {
@@ -377,8 +341,7 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
 
     /// Take `id` out of `class`'s bucket in constant time.
     ///
-    /// The last entry moves into the vacated slot, so its own recorded position has to be
-    /// corrected — the whole point of keeping the position rather than searching for it.
+    /// The last entry moves into the vacated slot and its recorded position is updated.
     fn detach_from_class(&mut self, id: ObjectId, class: ClassId) {
         let slot = self.class_slot[id.index()] as usize;
         let Some(bucket) = self.by_class.get_mut(class.index()) else {
@@ -429,12 +392,8 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
             } else if many {
                 obj.push_slot(slot);
             } else {
-                // Two files disagreeing on a single-valued attribute is a data error, and
-                // resolving it means throwing one of the two readings away — so it is
-                // recorded rather than swallowed. The newer value wins, which is what
-                // makes a change file applied over a base model do what its author meant.
-                // Provenance is unioned so both files still carry the attribute on export
-                // instead of one of them losing it.
+                // A conflict: the newer value wins and is recorded. Provenance is unioned
+                // so both files still carry the attribute on export.
                 let existing = obj.get_slot(slot.attr);
                 let inherited = existing.map_or(0, |s| s.profiles);
                 if let Some(old) = existing {
@@ -465,8 +424,7 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
 
     /// Single-valued attributes two loaded files gave different values for.
     ///
-    /// Empty for a consistent model set. A non-empty result means the model this dataset
-    /// holds is not the union of its files: for each entry, one file's value was discarded.
+    /// Empty for a consistent model set; each entry is a discarded value.
     /// [`validate`](mod@crate::validate) turns these into
     /// [`Rule::ConflictingValue`](crate::Rule::ConflictingValue) diagnostics.
     pub fn merge_conflicts(&self) -> &[MergeConflict] {
@@ -481,19 +439,12 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
     /// Change an object's class, keeping the per-class index consistent, and return any
     /// values the new class cannot carry.
     ///
-    /// Used when a difference model reclassifies an object — IEC 61970-552 treats an
-    /// object's type as a statement like any other, and the published conformity change
-    /// sets replace a `LinearShuntCompensator` with a `NonlinearShuntCompensator` under one
-    /// identifier.
+    /// Used when a difference model reclassifies an object (IEC 61970-552).
     ///
-    /// **Values are shed, not kept.** Narrowing to a subclass sheds nothing, because a
-    /// subclass has every attribute its parent has. Moving sideways does:
-    /// `LinearShuntCompensator.bPerSection` has no meaning on a `NonlinearShuntCompensator`
-    /// and no place in one's instance file. Keeping such a value looks harmless and is not
-    /// — nothing afterwards would ever look at it, because the writer emits a class's own
-    /// attributes and validation checks a class's own attributes, so it would vanish
-    /// without a word on the next export. Handing it back makes the loss the caller's to
-    /// report, which is what [`Dataset::apply_difference`] does.
+    /// **Values are shed, not kept.** Narrowing to a subclass sheds nothing; moving sideways
+    /// sheds attributes the new class lacks (e.g. `LinearShuntCompensator.bPerSection` on
+    /// a `NonlinearShuntCompensator`), since writer and validation would never see them.
+    /// They are returned so the caller can report the loss.
     pub fn reclassify(&mut self, id: ObjectId, class: ClassId) -> Vec<crate::object::Slot> {
         let schema = self.schema;
         let Some(old) = self.get(id).map(|o| o.class()) else {
@@ -538,9 +489,8 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
 
     /// Objects of `class` or any subclass — usually what callers want.
     ///
-    /// Walks the per-class buckets of `class` and its descendants rather than scanning
-    /// the dataset, so asking for every `ACLineSegment` costs their number rather than
-    /// the model's. Order is unspecified but stable for a given load.
+    /// Walks per-class buckets, so the cost is the number of matches, not the model size.
+    /// Order is unspecified but stable for a given load.
     pub fn iter_class(&self, class: ClassId) -> impl Iterator<Item = (ObjectId, &Object)> + '_ {
         self.schema
             .class(class)
@@ -582,9 +532,8 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
 
     /// Objects whose association `attr` points at `target`.
     ///
-    /// This walks the inverse of a stored association. Inverse roles are deliberately not
-    /// stored on both sides — IEC 61970-501 marks exactly one side of each association as
-    /// serialized — so this is computed. Build an [`InverseIndex`] when querying repeatedly.
+    /// Computed, since only one side of each association is serialized (IEC 61970-501).
+    /// Build an [`InverseIndex`] when querying repeatedly.
     pub fn referrers<'a>(
         &'a self,
         target: &'a Mrid,
@@ -599,8 +548,7 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
 
     /// The namespace under which this crate derives identifiers.
     ///
-    /// A fixed version-4 UUID, so that a derived mRID cannot collide with one derived for
-    /// a different purpose, here or anywhere else.
+    /// A fixed version-4 UUID, so derived mRIDs cannot collide with those derived elsewhere.
     pub const DERIVED_NS: Mrid = Mrid::from_uuid_bytes([
         0x2b, 0x0f, 0x9a, 0x71, 0x2c, 0x8e, 0x4a, 0x2f, 0x9c, 0x1a, 0x3f, 0x7f, 0x9d, 0x4b, 0x6e,
         0x10,
@@ -608,27 +556,16 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
 
     /// A UUID that identifies *what this model contains*.
     ///
-    /// Exporting a model needs a `md:FullModel rdf:about`, and a model built
-    /// programmatically has none. A random one would make every export of an unchanged
-    /// model differ from the last, which defeats a deterministic writer; a fixed one would
-    /// give two unrelated models the same identifier, which is worse. Deriving it from the
-    /// content gives both properties: unchanged model, unchanged identifier; changed
-    /// model, changed identifier.
+    /// Used as `md:FullModel rdf:about` when exporting a model that has none: unchanged
+    /// content gives an unchanged identifier, so exports stay deterministic.
     ///
-    /// The fingerprint covers the vintage and, for every object in mRID order, its
-    /// identifier, its class and every stored value. What it deliberately does not cover
-    /// is anything about the *files* — headers, per-file provenance, load order — because
-    /// two ways of packaging one model are still that model.
+    /// Covers the vintage and, per object in mRID order, its identifier, class and stored
+    /// values; not headers, per-file provenance or load order.
     ///
-    /// It is not a cryptographic commitment and is not offered as one: it is derived with
-    /// SHA-1, which is broken for collision resistance, and identifies a model against
-    /// accident rather than against an adversary.
+    /// Derived with SHA-1: guards against accident, not an adversary.
     pub fn content_id(&self) -> Mrid {
-        // Objects in mRID order, so the result does not depend on load order, into one
-        // buffer built from raw bytes rather than rendered text — a nation-scale model is
-        // a quarter of a million objects and this should not allocate per object.
-        // Separators keep two different models from hashing alike by running together at
-        // the seams.
+        // mRID order, raw bytes into one buffer (no per-object allocation), with
+        // separators so adjacent fields cannot run together.
         let mut ids: Vec<(&Mrid, ObjectId)> = self.iter().map(|(id, o)| (o.mrid(), id)).collect();
         ids.sort_by(|a, b| a.0.cmp(b.0));
 
@@ -703,9 +640,7 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
 
 /// Append one value to a content fingerprint, in its stored rather than its printed form.
 ///
-/// Each variant is tagged, so a text value cannot fold to the same bytes as a reference
-/// that happens to spell the same thing; floats go in by bit pattern, which is exact where
-/// a rendered form would depend on the formatter.
+/// Each variant is tagged, so text cannot collide with a reference of the same spelling.
 fn fold_value(buf: &mut Vec<u8>, v: &Value) {
     match v {
         Value::Boolean(b) => buf.extend_from_slice(&[1, *b as u8]),
@@ -715,8 +650,7 @@ fn fold_value(buf: &mut Vec<u8>, v: &Value) {
         }
         Value::Float(f) => {
             buf.push(3);
-            // The number, not its spelling: two models that differ only in how a producer
-            // formatted a float are the same model, and `Real`'s equality says so too.
+            // The number, not its spelling, matching `Real`'s equality.
             buf.extend_from_slice(&f.get().to_bits().to_le_bytes());
         }
         Value::Text(s) => {
@@ -749,8 +683,7 @@ fn fold_value(buf: &mut Vec<u8>, v: &Value) {
 
 /// A precomputed index from referenced object to the objects that reference it.
 ///
-/// Building this once turns repeated [`Dataset::referrers`] scans into hash lookups,
-/// which matters for traversals such as "all terminals of this equipment".
+/// Turns repeated [`Dataset::referrers`] scans into hash lookups.
 #[derive(Debug)]
 pub struct InverseIndex {
     /// Keyed by target first so a lookup borrows the identifier rather than cloning it.

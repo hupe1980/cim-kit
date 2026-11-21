@@ -58,10 +58,8 @@ fn normalize(s: &str) -> String {
 
 /// Format generated source with the workspace's rustfmt settings.
 ///
-/// Generated code is committed and reviewed like any other source, so it is formatted
-/// the same way. This also keeps `cargo fmt --check` and `cargo xtask codegen --check`
-/// from contradicting each other in CI. If rustfmt is unavailable the unformatted source
-/// is returned rather than failing the build.
+/// Keeps `cargo fmt --check` and `codegen --check` agreeing. Without rustfmt the
+/// unformatted source is returned.
 fn rustfmt(src: &str) -> String {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
@@ -1030,10 +1028,7 @@ fn sanitize(s: &str) -> String {
 
 /// Constant name mirroring the CIM identifier exactly.
 ///
-/// CIM names are the stable, documented surface of the standard, and transforming them
-/// loses information: `UnitMultiplier.M` (mega) and `UnitMultiplier.m` (milli) both
-/// upper-case to `M`. Keeping the original spelling makes every generated identifier
-/// unambiguous and lets a reader of IEC 61970-301 find it without guessing a mapping.
+/// Case matters: `UnitMultiplier.M` (mega) and `UnitMultiplier.m` (milli) would collide.
 fn rust_const(s: &str) -> String {
     let out = sanitize(s);
     if KEYWORDS.contains(&out.as_str()) {

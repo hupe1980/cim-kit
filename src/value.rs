@@ -26,44 +26,24 @@ pub enum Value {
     Reference(Mrid),
     /// An inline structured value with no identity of its own.
     ///
-    /// Boxed because compounds are rare — four types in all of CGMES 3.0 — and a
-    /// `Compound` inline would triple the size of every value in the model.
+    /// Boxed: compounds are rare, and inline they would triple every value's size.
     Compound(Box<Compound>),
 }
 
 /// A CIM `Float` or `Decimal` value: the number, and the spelling it arrived in.
 ///
-/// The number is the value; the spelling is how one document happened to write it. They
-/// are kept apart for the same reason [`Mrid`] keeps a UUID apart from its spelling, and
-/// the consequences are the same shape: two `Real`s that denote one number are **equal
-/// whatever they were written as**, so a difference between two model states never reports
-/// a change that is only a reformatting — while a re-export still reproduces the document
-/// it read.
-///
-/// It matters because published models are full of forms no formatter would choose. The
-/// CGMES 3.0 conformity corpus writes `2.62637E-05`, `0e+000` and `250.000000`; rendering
-/// those as `0.0000262637`, `0` and `250` re-exports a numerically identical model as a
-/// textually different file, which is what a receiving system diffs. ENTSO-E's RDF-Syntax
-/// User Guide is explicit that engineering notation is chosen deliberately — from CIM18
-/// active power travels as `-90E6` rather than as `-90000000` precisely to carry the
-/// producer's precision — so a number's spelling is information, not noise.
+/// Like [`Mrid`], two `Real`s denoting one number are **equal whatever they were written
+/// as**, so a difference never reports a reformatting, while re-export reproduces the
+/// spelling (`2.62637E-05`, `250.000000`, `-90E6`).
 ///
 /// A spelling is kept **only when it is a conforming lexical form for the primitive it was
-/// read as**. The reader accepts `1,5` and `1.5D+3` from files that deviate
-/// ([`Value::parse_primitive`]), and reproducing those would propagate a defect into
-/// output this crate promises is valid; those are repaired to the canonical form, which is
-/// the same stance the header takes on a malformed `urn:uuid:`.
+/// read as**; tolerated deviations such as `1,5` or `1.5D+3`
+/// ([`Value::parse_primitive`]) are written back in canonical form.
 #[derive(Clone)]
 pub struct Real(Repr);
 
-/// Two shapes rather than a number beside an `Option<Box<str>>`, and the reason is
-/// [`Value`]'s size.
-///
-/// An optional string inline makes `Real` 24 bytes, which makes `Value` 32 and every slot
-/// in the model 8 bytes larger — a measured ~10% on read for a spelling 98.5% of values do
-/// not have. Boxing the rare case keeps `Real` pointer-sized, so `Value` stays 24 bytes and
-/// the common value costs exactly what it did before: a `f64`. The published CGMES 3.0
-/// corpus allocates 8,623 times for its 951,340 values.
+/// Two shapes rather than `f64` plus `Option<Box<str>>`, keeping `Value` at 24 bytes;
+/// only the rare value with a non-canonical spelling allocates.
 #[derive(Clone)]
 enum Repr {
     /// Renders canonically.
@@ -122,13 +102,8 @@ impl Real {
     }
 }
 
-/// Equality is the number. The spelling is not part of the value, so `1.0` read from one
-/// file equals `1` computed in memory — which is what keeps [`crate::diff`] from reporting
-/// a change where a producer only changed its formatter.
-///
-/// It is `f64` equality, so `NaN` equals nothing, itself included. CIM has no use for one
-/// and no published model contains one, but a difference computed over a model that does
-/// will report that value as changed on every run.
+/// Equality is the number, not the spelling: `1.0` read from a file equals `1` computed in
+/// memory. It is `f64` equality, so `NaN` equals nothing, itself included.
 impl PartialEq for Real {
     fn eq(&self, other: &Real) -> bool {
         self.get() == other.get()
@@ -159,16 +134,8 @@ impl From<f64> for Real {
 /// Whether `text` is already exactly what [`canonical`] would render, decided without
 /// rendering it.
 ///
-/// The comparison it replaces formats a `f64` into a fresh `String` for **every** float in
-/// the document, which measured 6% of the time to read a 112 MiB model — paid on 100% of
-/// values to learn something about 1.5% of them. This is the same question answered by one
-/// pass over the bytes.
-///
-/// It is deliberately conservative: `false` means "format it and see", so a shape this does
-/// not recognise costs the old comparison and never a wrong answer. The two ways to be
-/// wrong are both safe — claiming canonical when it is not re-exports the canonical form,
-/// which is what the census over the published corpus would catch, and claiming
-/// non-canonical when it is costs one allocation and writes identical text.
+/// Avoids formatting every float on read (hot path). Conservative: `false` means "format
+/// it and compare", which costs an allocation but is never wrong.
 ///
 /// The reasoning: Rust's `Display` for `f64` is the shortest decimal that round-trips, and
 /// [`format_float`] uses it inside `1e-5..1e16`. A text in that range which has no leading
@@ -318,11 +285,8 @@ impl Value {
 
     /// Render in the lexical form `prim` permits.
     ///
-    /// Only one primitive is fussier than [`Value::to_lexical`]: `xsd:decimal`'s lexical
-    /// space has **no exponent notation**, while `xsd:float`'s does and needs it — Rust's
-    /// plain float formatting would otherwise render `1.5e300` as 301 digits. Decimals are
-    /// therefore always written out in full, which is bounded in practice because the
-    /// values CIM types as `Decimal` are money and per-unit quantities.
+    /// `xsd:decimal` has **no exponent notation**, so a `Decimal` is written out in full;
+    /// a `Float` uses exponent form where plain decimal would be long.
     pub fn to_lexical_as(&self, prim: Primitive) -> Option<String> {
         match self {
             Value::Float(f) => Some(f.to_lexical_as(prim)),
@@ -332,14 +296,8 @@ impl Value {
 
     /// Whether this value can serve an attribute declared as `prim`.
     ///
-    /// The single definition of that question, shared by
-    /// [`validate`](mod@crate::validate) — which reports a mismatch — and by the RDF writer,
-    /// which has to decide whether to label the literal with the declared type or with
-    /// the one the value actually has.
-    ///
-    /// Two allowances are deliberate. An integer serves a float or decimal, because
-    /// `1` is a perfectly good float and CIM/XML gives no way to say otherwise. And dates,
-    /// times and durations are kept in their lexical form by design, so text serves them.
+    /// Shared by [`validate`](mod@crate::validate) and the RDF writer. An integer serves a
+    /// float or decimal, and text serves dates, times and durations (kept lexically).
     pub fn fits(&self, prim: Primitive) -> bool {
         match prim {
             Primitive::Boolean => matches!(self, Value::Boolean(_)),
@@ -400,13 +358,8 @@ impl Value {
     }
 }
 
-// Conversions, so building a model reads like the data rather than like the storage.
-//
-// `Object::set(attrs::ac_line_segment::r, 2.2.into())` beats
-// `Object::set(attrs::ac_line_segment::r, Value::from(2.2))`, and the generated attribute
-// constants already make the *left* side typed. There is deliberately no `From<i32>` or
-// `From<f32>`: CIM's `Integer` is 64-bit and its `Float` is stored as `f64`, and silently
-// widening a narrower literal is how a value ends up a different type than it looks.
+// Conversions for building models (`obj.set(attr, 2.2.into())`). Deliberately no
+// `From<i32>` or `From<f32>`: CIM's `Integer` is `i64` and `Float` is `f64`.
 
 impl From<bool> for Value {
     fn from(b: bool) -> Value {
@@ -457,16 +410,10 @@ impl From<Compound> for Value {
 
 /// Parse a float, accepting the forms that appear in published exchange files.
 ///
-/// Two deviations are tolerated and a third is deliberately not.
-///
-/// A Fortran-style exponent (`1.5D+3`) is unambiguous, so it is accepted. A comma decimal
-/// mark is *not* unambiguous: `1,234` is `1.234` to a producer with a European locale and
-/// `1234` to one writing a thousands separator, and the two readings differ by a factor of
-/// a thousand on a quantity like a line impedance. It is accepted only where the thousands
-/// reading is impossible — a single comma, no decimal point, and a group of digits after it
-/// that is not three long. Anything still ambiguous is refused, which surfaces as a
-/// [`Rule::InvalidValue`](crate::Rule::InvalidValue) diagnostic naming the text, rather
-/// than as a number that is silently wrong by 1000×.
+/// A Fortran-style exponent (`1.5D+3`) is accepted. A comma decimal mark is accepted only
+/// where it cannot be a thousands separator: one comma, no point, and not exactly three
+/// digits after it (`1,234` is refused as
+/// [`Rule::InvalidValue`](crate::Rule::InvalidValue)).
 fn parse_float(t: &str) -> Option<f64> {
     if let Ok(f) = t.parse::<f64>() {
         return Some(f);
@@ -489,12 +436,8 @@ fn parse_float(t: &str) -> Option<f64> {
 /// `NaN`, `INF` and `-INF` are the lexical forms XML Schema defines for the floating-point
 /// types, which is what CIM `Float` becomes in RDF — see [`Primitive::xsd_datatype`].
 ///
-/// Rust's `Display` for `f64` is shortest-round-trip but never uses exponent notation, so
-/// it renders `1.5e300` as a 301-digit integer and `1e-9` as `0.000000001`. Both are legal
-/// `xsd:double` and both re-read exactly, but neither resembles what the producer wrote,
-/// and the first is a denial-of-service-shaped output amplification. Values outside the
-/// range where plain decimal stays compact are therefore written in exponent form, which
-/// is also shortest-round-trip because `LowerExp` shares the same algorithm.
+/// Rust's `Display` never uses exponent notation (`1.5e300` would be 301 digits), so
+/// values outside the compact range use `LowerExp`, which is also shortest-round-trip.
 fn format_float(f: f64) -> String {
     if f.is_nan() {
         return "NaN".to_owned();

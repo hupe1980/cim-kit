@@ -1,19 +1,8 @@
 //! Validating the crate's RDF output against ENTSO-E's own SHACL shapes.
 //!
-//! This is the interoperability check the crate cannot make of itself. `cim-kit` writes the
-//! model as ordinary RDF with every literal typed from the profile — the step the int:net
-//! IOP report calls out as missing ("there are no open libraries to natively enhance the
-//! data based on the profile definitions") — but running SHACL is deliberately **not** this
-//! crate's job, so the proof that the output is usable has to come from a real engine.
-//!
-//! That engine is `pyshacl`, and it stays Python — not for want of a Rust one. rudof's
-//! implementation returns the same verdict on the *Simple* shape sets far faster, and does
-//! not evaluate the `sh:sparql` constraints the *Complex* sets are built from, without
-//! saying so: "no violations" for constraints nobody ran is a gate that cannot fail.
-//!
-//! What lives here is everything around the engine — selecting the shapes for each profile,
-//! driving the export, reading the validation report, and deciding which findings are the
-//! published models' own rather than ours.
+//! The engine is `pyshacl`: rudof is faster but silently skips the `sh:sparql` constraints
+//! the *Complex* shape sets rely on. This module selects the shapes per profile, drives
+//! the export, reads the report, and separates the published models' own findings from ours.
 //!
 //! ```text
 //! python3 -m venv .venv && .venv/bin/pip install pyshacl
@@ -21,11 +10,8 @@
 //! cargo xtask shacl <model-directory>
 //! ```
 //!
-//! Shapes are matched to profiles one for one, because a CGMES profile constrains a
-//! reference's target to the classes *it* declares: validating a merged graph against one
-//! profile's shapes reports hundreds of violations no instance file could have had. The
-//! graph handed to the engine is that profile's slice, which is exactly what `cim rdf`
-//! writes.
+//! Shapes are matched to profiles one for one, since a profile constrains reference targets
+//! to the classes *it* declares; each graph is that profile's slice, as `cim rdf` writes it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -35,10 +21,6 @@ use anyhow::{Context, Result, bail};
 
 /// One vintage's shapes: where they live, which graph each constrains, and what to build
 /// the exporter with.
-///
-/// Two vintages rather than one because CGMES 2.4.15 is the profile set in production use
-/// across Europe: SHACL evidence for 3.0 alone covers the vintage most models are *not*
-/// written in.
 struct Vintage {
     key: &'static str,
     features: &'static str,
@@ -50,10 +32,8 @@ struct Vintage {
     unusable_shapes: &'static [&'static str],
     /// Shape file, and the profiles whose combined graph it constrains.
     ///
-    /// A set rather than a keyword, because a shapes file constrains an *instance file*
-    /// and one file serves several profiles: CGMES 2.4.15 exchanges Equipment, Operation
-    /// and ShortCircuit together and publishes one `EquipmentProfile` shape for all three,
-    /// so validating the EQ slice alone would report every Operation attribute as missing.
+    /// A set, because a shapes file may constrain a file serving several profiles (CGMES
+    /// 2.4.15's `EquipmentProfile` covers EQ, OP and SC).
     shapes: &'static [(&'static [&'static str], &'static str)],
 }
 
@@ -136,10 +116,7 @@ const CGMES2: Vintage = Vintage {
 
 /// Violations the published conformity models themselves carry.
 ///
-/// Every Steady State Hypothesis file in the corpus writes `<cim:Equipment rdf:about="…">`
-/// carrying nothing but `Equipment.inService`, and the SSH shapes require
-/// `IdentifiedObject.mRID`. Reproducing that faithfully is the correct behaviour; hiding it
-/// would not be.
+/// Every SSH file in the corpus omits `IdentifiedObject.mRID`, which the SSH shapes require.
 const KNOWN: &[(&str, &str, &str)] = &[(
     "SSH",
     "IdentifiedObject.mRID",
@@ -198,13 +175,9 @@ pub fn check(root: &Path, model: Option<&str>, vintage: &str) -> Result<()> {
             .map(|t| t.lines().count())
             .unwrap_or(0);
 
-        // One run per shapes file rather than one run over their concatenation. Shape
-        // *nodes* are global even though prefixes are per file: CGMES 2.4.15's
-        // `EquipmentProfile` and `FileHeaderProfile` both describe nodes under
-        // `…/IdentifiedObject/constraints/3.0#`, so joining the two files produces a
-        // property shape with two `sh:path` values, which a conforming engine refuses to
-        // load. Each file declaring its own `@base` and prefixes makes concatenation safe
-        // for *resolution*, which is a different question from identity.
+        // One run per shapes file, not their concatenation: shape nodes are global, and
+        // CGMES 2.4.15's Equipment and FileHeader shapes share node IRIs, which would
+        // give one property shape two `sh:path` values.
         let mut found = BTreeMap::new();
         let mut checked_against = 0usize;
         for shapes in [shape_file, vintage.header_shapes] {
@@ -328,21 +301,11 @@ fn engine() -> String {
     std::env::var("PYSHACL").unwrap_or_else(|_| "pyshacl".to_owned())
 }
 
-/// Write one Turtle graph per profile, by running the crate's own command line.
+/// Write the graphs the shapes will be run against, using the `cim rdf` command line.
 ///
-/// A subprocess rather than a library call on purpose: `xtask` generates
-/// `src/generated`, so making it depend on the crate that contains the generated sources
-/// would mean a broken generated tree could not be regenerated.
-///
-/// Going through `cim rdf` rather than through a private copy of the export is the point:
-/// what a SHACL engine judges here is what a user of the tool would actually get.
-/// Write the graphs the shapes will be run against.
-///
-/// One `cim rdf` run writes a graph per profile, which is what a vintage whose shapes are
-/// per profile needs. A vintage whose shapes constrain a whole *instance file* needs the
-/// combined graph too — CGMES 2.4.15 publishes one `EquipmentProfile` shape for the file
-/// that carries Equipment, Operation and ShortCircuit — so each such combination is asked
-/// for by name in a second run.
+/// A subprocess, because `xtask` generates `src/generated` and must not depend on it. One
+/// run writes a graph per profile; each multi-profile combination a shapes file needs is
+/// requested by name in a further run.
 fn export(root: &Path, vintage: &Vintage, model: &Path, out: &Path) -> Result<()> {
     run_rdf(root, vintage, model, out, &[])?;
     for (profiles, _) in vintage.shapes {
@@ -395,10 +358,8 @@ enum Outcome {
     Checked(BTreeMap<(String, String), usize>),
     /// The *shapes* could not be loaded, so nothing was checked against them.
     ///
-    /// Not hypothetical and not our defect: nine of the ten CGMES 2.4.15 shapes files
-    /// ENTSO-E publishes carry property shapes with two `sh:path` values, which SHACL
-    /// forbids and a conforming engine refuses to load. A harness that treated that as a
-    /// pass would report the production vintage as validated while validating nothing.
+    /// Nine of the ten published CGMES 2.4.15 shapes files have property shapes with two
+    /// `sh:path` values, which SHACL forbids. Never counted as a pass.
     ShapesUnusable(String),
 }
 
@@ -438,9 +399,7 @@ const SH: &str = "http://www.w3.org/ns/shacl#";
 
 /// Group a SHACL validation report into `(resultPath, sourceConstraintComponent) -> count`.
 ///
-/// The report is a flat graph of `sh:ValidationResult` nodes, so the three properties that
-/// matter are collected per subject and joined at the end — no general RDF machinery
-/// needed for a document this shape.
+/// The report is a flat graph, so the three properties are collected per subject.
 fn count_violations(report: &str) -> BTreeMap<(String, String), usize> {
     #[derive(Default)]
     struct Result_ {
