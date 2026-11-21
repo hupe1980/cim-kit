@@ -8,7 +8,7 @@ A library for a file format that cannot be pointed at a file is hard to evaluate
 seven subcommands over a model set given as files, archives or directories.
 
 ```bash
-cargo install cim-rs --features cli
+cargo install cim-kit --features cli
 ```
 
 It adds no dependency of its own, including for argument parsing, and is a thin shell over
@@ -42,6 +42,7 @@ loaded into **one** model, which is what a CGMES profile set is.
 | `--ntriples` | Write N-Triples rather than Turtle |
 | `--merged` | `rdf` writes one graph for the whole model, not one per profile |
 | `--strict` | Fail on anything the schema does not define |
+| `--max-input SIZE` | Stop reading after `SIZE` bytes, archives counted decompressed (default `2GiB`; `512MB`, `8GiB`, `unlimited`) |
 | `--limit N` | How many findings to list (default 20; `0` for all) |
 | `-q`, `--quiet` | Less chatter |
 | `-h`, `--help` | Usage |
@@ -53,7 +54,13 @@ loaded into **one** model, which is what a CGMES profile set is.
 |---|---|
 | `0` | Clean |
 | `1` | The model has errors |
-| `2` | The command was wrong |
+| `2` | The command was wrong, or could not do its job — including an input over `--max-input` |
+
+An input over the budget says what to type next, and writes nothing:
+
+```text
+cim: input exceeds the 2GiB input budget (2GiB read while reading EQ.xml); rerun with --max-input 8GiB, or --max-input unlimited
+```
 
 That makes `cim validate` usable directly as a CI gate:
 

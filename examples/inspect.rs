@@ -10,10 +10,10 @@
 //! following it *backwards* is an inverse index. Both are shown here: a voltage level
 //! names its substation, and finding a substation's voltage levels means inverting that.
 
-use cim_rs::cgmes3::{SCHEMA, views};
-use cim_rs::prelude::*;
+use cim_kit::cgmes3::{SCHEMA, views};
+use cim_kit::prelude::*;
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!("usage: inspect <model-directory-or-file>...");
@@ -24,7 +24,7 @@ fn main() -> cim_rs::Result<()> {
     // objects, so loading them together is what makes them a model rather than a pile.
     let files: Vec<_> = args
         .iter()
-        .flat_map(|a| cim_rs::instance_files(std::path::Path::new(a)))
+        .flat_map(|a| cim_kit::instance_files(std::path::Path::new(a)))
         .collect();
     let mut ds = Dataset::new(SCHEMA);
     let load = ds.load_files(&files, &ReadOptions::lenient())?;
@@ -36,7 +36,7 @@ fn main() -> cim_rs::Result<()> {
     );
 
     // Reverse traversal is a scan unless it is indexed. Build the index once.
-    let inverse = cim_rs::InverseIndex::build(&ds);
+    let inverse = cim_kit::InverseIndex::build(&ds);
 
     for substation in ds.view::<views::Substation>() {
         println!("{}", substation.name().unwrap_or("(unnamed)"));
@@ -44,7 +44,7 @@ fn main() -> cim_rs::Result<()> {
         // `VoltageLevel.Substation` is the serialized side, so the voltage levels of a
         // substation are the objects whose `Substation` role points at this one.
         for id in inverse.referrers(
-            cim_rs::cgmes3::attributes::voltage_level::Substation,
+            cim_kit::cgmes3::attributes::voltage_level::Substation,
             substation.mrid(),
         ) {
             let Some(vl) = ds.get(*id).map(views::VoltageLevel::from_object) else {
@@ -54,12 +54,12 @@ fn main() -> cim_rs::Result<()> {
             println!("  {} — {} kV", vl.name().unwrap_or("(unnamed)"), fmt(kv));
 
             for id in inverse.referrers(
-                cim_rs::cgmes3::attributes::equipment::EquipmentContainer,
+                cim_kit::cgmes3::attributes::equipment::EquipmentContainer,
                 vl.mrid(),
             ) {
                 let Some(o) = ds.get(*id) else { continue };
                 let name = o
-                    .get(cim_rs::cgmes3::attributes::identified_object::name)
+                    .get(cim_kit::cgmes3::attributes::identified_object::name)
                     .and_then(|v| v.as_str())
                     .unwrap_or("(unnamed)");
                 println!("    {:<24} {name}", SCHEMA.class(o.class()).name);

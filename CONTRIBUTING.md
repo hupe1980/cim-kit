@@ -1,7 +1,7 @@
-# Contributing to cim-rs
+# Contributing to cim-kit
 
 Everything here is about working *on* the crate. For using it, start at the
-[README](README.md) and the [guide](https://hupe1980.github.io/cim-rs/).
+[README](README.md) and the [guide](https://hupe1980.github.io/cim-kit/).
 
 ## Getting set up
 
@@ -17,7 +17,7 @@ cargo xtask shacl [--vintage cgmes2]   # RDF export vs. ENTSO-E's published shap
 cargo xtask crossvalidate       # PowSyBl and rdflib read our output (needs Docker)
 
 cargo test --workspace --all-features
-cargo bench -p cim-rs           # throughput, synthetic and (if fetched) RealGrid
+cargo bench -p cim-kit           # throughput, synthetic and (if fetched) RealGrid
 ```
 
 `xtask` owns the artifact list as well as the vintage table, so `fetch-specs` finishes by
@@ -133,7 +133,7 @@ re-exported in a different notation is equal to itself on both sides of the asse
 
 Every Rust example in the README and on the site is compiled as a doctest, so documentation
 whose code stops building fails `cargo test`. `tests/docs.rs` covers what a doctest cannot:
-that every `#`-anchor resolves and that snippets name the library `cim_rs`.
+that every `#`-anchor resolves and that snippets name the library `cim_kit`.
 
 `tests/concepts.rs` will look like it tests nothing. It guards the maintainers' internal
 architecture notes, which live in a gitignored `concepts/` directory and are therefore
@@ -154,12 +154,24 @@ cargo run --example changes     --features cgmes3 -- <base> <target>
 
 ## What runs when
 
-`.github/workflows/ci.yml` is every push: the suite without the corpus, the feature matrix,
-the corpus-backed conformance job, SHACL, cross-validation, `wasm32`, MSRV, a short fuzz run
-and `cargo-deny`. `scheduled.yml` is weekly — all four QoCDC archives instead of the two the
-per-push sweep can afford, and fifteen minutes per fuzz target instead of sixty seconds.
+Three workflows, and nothing on a timer:
+
+| Workflow | Runs on | Does |
+|---|---|---|
+| `ci.yml` | every push and pull request | the suite without the corpus; the whole suite per feature combination; the corpus-backed conformance job, SHACL included; PowSyBl and rdflib cross-validation; `wasm32`, MSRV and `cargo-deny`; a short fuzz run |
+| `release.yml` | a `v*` tag | verifies, builds the binaries, publishes |
+| `site.yml` | every push to `main` and pull request | builds the guide; deploys it from `main` |
+
+Two checks are too large for every push and run by hand instead, before a release or after
+touching the reader:
+
+```bash
+CIM_QOCDC_ALL=1 cargo test --release --test qocdc --all-features   # all four QoCDC archives, not two
+cargo +nightly fuzz run read_cimxml -- -max_total_time=900          # and `roundtrip`, at length
+```
+
 Neither bound in CI is a claim about what is worth checking; both are about what belongs in
-a two-minute build.
+a build that runs on every push.
 
 ## The site
 

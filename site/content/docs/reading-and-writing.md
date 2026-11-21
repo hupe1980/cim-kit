@@ -1,6 +1,6 @@
 +++
 title = "Reading and writing"
-description = "Reading CIM/XML with cim-rs: lenient and strict modes, structured diagnostics, zip archives, and writing a model back as the file set it came from."
+description = "Reading CIM/XML with cim-kit: lenient and strict modes, structured diagnostics, zip archives, and writing a model back as the file set it came from."
 weight = 30
 +++
 
@@ -10,10 +10,10 @@ The reader is a streaming pull parser over the IEC 61970-552 subset of RDF/XML. 
 buffers the document.
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     let mut grid = Dataset::new(SCHEMA);
     let load = grid.load_files(["EQ.xml", "SSH.xml"], &ReadOptions::lenient())?;
 
@@ -45,6 +45,7 @@ Reading is forgiving in specific, documented ways — and never silently:
 | A comma that could be a decimal mark *or* a thousands separator | Refused rather than guessed at |
 | An unknown class or property | Skipped; flagged `CIM0001` / `CIM0002` |
 | Markup nested inside a value | Skipped with its content; the value stays its own element's text |
+| An entity other than the five XML predefines, in text or in an attribute | Kept as text and flagged `CIM0003` — never expanded, never fetched, so neither a billion-laughs `DOCTYPE` nor an external `SYSTEM` entity does anything |
 
 ### Tolerance costs a report
 
@@ -53,7 +54,7 @@ the input is — the one place a reader's cost is not proportional to what its i
 A file whose every element is unknown produces one finding per element.
 
 ```rust
-use cim_rs::prelude::*;
+use cim_kit::prelude::*;
 
 fn tighter() -> ReadOptions {
     ReadOptions::lenient().with_max_diagnostics(100)
@@ -63,12 +64,34 @@ fn tighter() -> ReadOptions {
 The default cap is 10,000. Past it the reader keeps reading and stops recording, closing the
 report with a line that says so — a silently truncated report would be worse than a long one.
 
+### Input is bounded too
+
+A dataset grows with what it accepts, so the bytes a load accepts are capped as well: by
+default **2 GiB per load call**, about eighteen times the largest published model set. What
+is counted is what the parser receives — for a zip archive, its *decompressed* entries — and
+one budget covers every file and entry of the call, so a 2 MB archive that inflates to 50 GB
+stops at the budget rather than at the host's memory limit, whatever sizes the archive
+claims for itself.
+
+```rust
+use cim_kit::prelude::*;
+
+fn for_a_pan_european_merge() -> ReadOptions {
+    ReadOptions::lenient().with_max_input_bytes(8 << 30) // 0 for no limit
+}
+```
+
+Past the budget the load fails with `Error::InputTooLarge`, naming the budget, what was read
+and the file it stopped in. Unlike a damaged file, this is not downgraded to a finding under
+lenient reading: what was read by then is part of a model, and a load that returned it would
+look like a success. Discard the dataset.
+
 ### Diagnostics
 
 ```rust
-use cim_rs::prelude::*;
+use cim_kit::prelude::*;
 
-fn describe(report: &cim_rs::Report) {
+fn describe(report: &cim_kit::Report) {
     for d in report.iter() {
         // `object` is an `Mrid` and `attribute` the schema's own name, not rendered text.
         println!("{} {:?} {:?} {:?}", d.rule, d.severity, d.object, d.attribute);
@@ -84,7 +107,7 @@ group findings by object or look one up without parsing a message back into data
 
 `position` is a **byte offset**, not a line number: the reader is streaming and never holds
 the document, so a line number would cost either a second pass or an index proportional to
-the file. `cim_rs::line_and_column(&text, offset)` converts one where a human has to read it.
+the file. `cim_kit::line_and_column(&text, offset)` converts one where a human has to read it.
 
 ### One unreadable file is not an unreadable model
 
@@ -110,17 +133,17 @@ CGMES model sets are routinely distributed as archives. With the `zip` feature, 
 is just another input:
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     let grid = Dataset::load(SCHEMA, ["MicroGrid_BE_v2.zip"])?;
     println!("{} objects", grid.len());
     Ok(())
 }
 ```
 
-`cim_rs::instance_files(path)` walks a directory (or returns a single file), keeping the
+`cim_kit::instance_files(path)` walks a directory (or returns a single file), keeping the
 inputs that look like CIM and sorting them so a load is reproducible.
 
 ### Headers
@@ -130,10 +153,10 @@ profiles it conforms to and which models it depends on. They are first-class, be
 assembling a multi-file model correctly requires them:
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     let grid = Dataset::load_dir(SCHEMA, "MicroGrid-BE")?;
     for header in grid.headers() {
         println!("{:?} {:?} {:?}", header.source, header.profiles, header.scenario_time);
@@ -158,10 +181,10 @@ unchanged model is byte-identical, so version diffs stay readable.
 ### Writing a model back
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     let grid = Dataset::load_dir(SCHEMA, "MicroGrid-BE")?;
     let dir = std::path::Path::new("out");
 
@@ -208,11 +231,11 @@ under-declaring their header.
 You can ask what the writer would do without rendering anything:
 
 ```rust
-use cim_rs::cgmes3::{SCHEMA, classes};
+use cim_kit::cgmes3::{SCHEMA, classes};
 
-fn how_is_a_terminal_identified_in_ssh() -> cim_rs::writer::IdStyle {
+fn how_is_a_terminal_identified_in_ssh() -> cim_kit::writer::IdStyle {
     let ssh = SCHEMA.profile_by_keyword("SSH").expect("the SSH profile");
-    cim_rs::writer::id_style_for(SCHEMA, classes::Terminal, ssh.mask())
+    cim_kit::writer::id_style_for(SCHEMA, classes::Terminal, ssh.mask())
 }
 ```
 
@@ -227,14 +250,14 @@ travels as `-90E6`.
 So `Real` keeps a number apart from its spelling, as `Mrid` does for a UUID:
 
 ```rust
-# use cim_rs::value::Value;
-# use cim_rs::schema::Primitive;
+# use cim_kit::value::Value;
+# use cim_kit::schema::Primitive;
 let read = Value::parse_primitive(Primitive::Float, "250.000000")?;
 
 assert_eq!(read.as_f64(), Some(250.0));                       // the number
 assert_eq!(read.to_lexical().as_deref(), Some("250.000000")); // as the document wrote it
 assert_eq!(read, Value::from(250.0));                         // and equal to the number
-# Ok::<(), cim_rs::value::ParseValueError>(())
+# Ok::<(), cim_kit::value::ParseValueError>(())
 ```
 
 Equality compares numbers, so a difference between two model states never reports a
@@ -249,7 +272,7 @@ programmatically have no spelling and render canonically.
 
 A model built programmatically has no `md:FullModel` identifier, and IEC 61970-552 requires
 one. A random UUID would make every export of an unchanged model a different document, so
-`cim-rs` derives one from `Dataset::content_id()` — a version-5 UUID over what the model
+`cim-kit` derives one from `Dataset::content_id()` — a version-5 UUID over what the model
 actually contains. Export the same model twice and the documents are identical; change one
 value and the identifier changes. No clock, no random source, nothing to configure.
 

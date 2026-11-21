@@ -11,9 +11,9 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::prelude::*;
-use cim_rs::validate;
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
+use cim_kit::validate;
 
 /// A comparable, order-independent projection of a dataset.
 ///
@@ -30,7 +30,7 @@ fn project(ds: &Dataset) -> Projection {
             attrs
                 .entry(schema.attr(attr).name.to_owned())
                 .or_default()
-                .push(cim_rs::value::display_value(schema, value));
+                .push(cim_kit::value::display_value(schema, value));
         }
         for v in attrs.values_mut() {
             v.sort();
@@ -80,7 +80,7 @@ fn diff(a: &Projection, b: &Projection) -> Vec<String> {
 
 /// Export every populated profile of `ds` and read the result back.
 fn round_trip(ds: &Dataset) -> Dataset {
-    let mut files: Vec<(cim_rs::ProfileId, Vec<u8>)> = Vec::new();
+    let mut files: Vec<(cim_kit::ProfileId, Vec<u8>)> = Vec::new();
     for cov in validate::profile_coverage(ds) {
         if cov.objects == 0 {
             continue;
@@ -88,7 +88,7 @@ fn round_trip(ds: &Dataset) -> Dataset {
         let mut buf = Vec::new();
         // `IdStyle::Auto`: rdf:ID or rdf:about is decided per class from the schema.
         let options = WriteOptions::default();
-        cim_rs::writer::write_profile(ds, cov.profile, &mut buf, &options).unwrap();
+        cim_kit::writer::write_profile(ds, cov.profile, &mut buf, &options).unwrap();
         files.push((cov.profile, buf));
     }
     assert!(!files.is_empty(), "nothing was exported");
@@ -96,7 +96,7 @@ fn round_trip(ds: &Dataset) -> Dataset {
     let mut back = Dataset::new(ds.schema());
     for (profile, buf) in &files {
         let name = format!("{}.xml", ds.schema().profile(*profile).keyword);
-        let outcome = cim_rs::reader::read_into(
+        let outcome = cim_kit::reader::read_into(
             &mut back,
             buf.as_slice(),
             Some(&name),
@@ -183,7 +183,7 @@ fn writing_is_deterministic() {
     let eq = SCHEMA.profile_by_keyword("EQ").unwrap();
     let render = || {
         let mut buf = Vec::new();
-        cim_rs::writer::write_profile(&ds, eq, &mut buf, &WriteOptions::default()).unwrap();
+        cim_kit::writer::write_profile(&ds, eq, &mut buf, &WriteOptions::default()).unwrap();
         buf
     };
     assert_eq!(
@@ -203,8 +203,8 @@ fn output_is_valid_xml_and_reparses_strictly() {
     ds.load_files(&files, &ReadOptions::lenient()).unwrap();
 
     let eq = SCHEMA.profile_by_keyword("EQ").unwrap();
-    let header = cim_rs::ModelHeader {
-        kind: cim_rs::ModelKind::Full,
+    let header = cim_kit::ModelHeader {
+        kind: cim_kit::ModelKind::Full,
         id: Some(Mrid::parse("87da6373-3b6c-47a2-9493-1918a8d9df61")),
         created: Some("2021-03-25T23:16:27Z".into()),
         scenario_time: Some("2021-03-25T15:30:00Z".into()),
@@ -214,7 +214,7 @@ fn output_is_valid_xml_and_reparses_strictly() {
         ..Default::default()
     };
     let mut buf = Vec::new();
-    cim_rs::writer::write_profile(
+    cim_kit::writer::write_profile(
         &ds,
         eq,
         &mut buf,
@@ -232,7 +232,7 @@ fn output_is_valid_xml_and_reparses_strictly() {
 
     // Strict re-read proves every element we wrote is one the schema recognises.
     let mut back = Dataset::new(SCHEMA);
-    let outcome = cim_rs::reader::read_into(
+    let outcome = cim_kit::reader::read_into(
         &mut back,
         buf.as_slice(),
         Some("EQ.xml"),
@@ -332,7 +332,7 @@ fn a_multi_profile_file_is_not_split_apart() {
 
     let render = |mask| {
         let mut buf = Vec::new();
-        cim_rs::writer::write_profiles(&ds, mask, &mut buf, &WriteOptions::default()).unwrap();
+        cim_kit::writer::write_profiles(&ds, mask, &mut buf, &WriteOptions::default()).unwrap();
         buf
     };
 
@@ -373,9 +373,9 @@ fn a_multi_profile_file_is_not_split_apart() {
 /// deterministic while still telling two different models apart.
 #[test]
 fn a_programmatic_export_writes_a_conforming_header() {
-    use cim_rs::cgmes3::{attributes as attrs, classes};
-    use cim_rs::object::Object;
-    use cim_rs::value::Value;
+    use cim_kit::cgmes3::{attributes as attrs, classes};
+    use cim_kit::object::Object;
+    use cim_kit::value::Value;
 
     let mut ds = Dataset::new(SCHEMA);
     let mut o = Object::new(
@@ -403,10 +403,10 @@ fn a_programmatic_export_writes_a_conforming_header() {
             "{}: header identified by the nil UUID",
             path.display()
         );
-        let header = cim_rs::reader::read_header(SCHEMA, text.as_bytes(), None)
+        let header = cim_kit::reader::read_header(SCHEMA, text.as_bytes(), None)
             .unwrap()
             .expect("a md:FullModel header");
-        let report = cim_rs::validate::validate_header(&header);
+        let report = cim_kit::validate::validate_header(&header);
         assert_eq!(
             report.count(Severity::Error),
             0,

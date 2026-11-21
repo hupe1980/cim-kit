@@ -1,4 +1,4 @@
-# PowSyBl, containerised, as an independent reader of cim-rs's output.
+# PowSyBl, containerised, as an independent reader of cim-kit's output.
 #
 # A container rather than a toolchain on the host: cross-validation is only worth anything
 # if the reference implementation is pinned, and "install a JDK and Maven, then hope the

@@ -36,11 +36,16 @@ fn scratch(name: &str) -> std::path::PathBuf {
 /// published conformity corpus contains no compound at all, which is why this is written
 /// here rather than found there.
 fn location_file(dir: &Path, postal_code: &str) {
+    location_file_as(dir, postal_code, "11111111-1111-4111-8111-111111111111");
+}
+
+/// [`location_file`], with a header identifier of the caller's choosing.
+fn location_file_as(dir: &Path, postal_code: &str, model: &str) {
     let text = format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:cim="{NS}"
          xmlns:md="http://iec.ch/TC57/61970-552/ModelDescription/1#">
-  <md:FullModel rdf:about="urn:uuid:11111111-1111-4111-8111-111111111111">
+  <md:FullModel rdf:about="urn:uuid:{model}">
     <md:Model.created>2024-01-01T00:00:00Z</md:Model.created>
     <md:Model.scenarioTime>2024-01-01T00:00:00Z</md:Model.scenarioTime>
     <md:Model.profile>http://iec.ch/TC57/ns/CIM/GeographicalLocation-EU/3.0</md:Model.profile>
@@ -404,4 +409,160 @@ fn a_change_set_computed_by_the_tool_can_be_applied_by_the_tool() {
         "{}",
         String::from_utf8_lossy(&missing.stderr)
     );
+}
+
+/// A safe default is only safe if hitting it tells the operator what to do next: the
+/// message names the flag and a value to try, and the next run with it succeeds.
+#[test]
+fn an_input_over_the_budget_names_the_flag_that_raises_it() {
+    let root = scratch("max-input");
+    location_file(&root.join("model"), "1000");
+
+    let out = cim()
+        .args(["info"])
+        .arg(root.join("model"))
+        .args(["--max-input", "256B"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("input budget"), "{stderr}");
+    assert!(
+        stderr.contains("--max-input 1KiB"),
+        "suggests a value: {stderr}"
+    );
+    assert!(stderr.contains("GL.xml"), "names the file: {stderr}");
+    assert!(
+        !stderr.contains("ReadOptions"),
+        "the library's remedy is not the operator's: {stderr}"
+    );
+
+    let out = cim()
+        .args(["info"])
+        .arg(root.join("model"))
+        .args(["--max-input", "1KiB"])
+        .output()
+        .unwrap();
+    // 1 is "the model has findings": the read itself succeeded.
+    assert_ne!(
+        out.status.code(),
+        Some(2),
+        "the suggested value works: {out:?}"
+    );
+}
+
+/// An export that ran out of budget is a partial model, so it must not be written as if
+/// it were the whole one.
+#[test]
+fn an_export_over_the_budget_writes_nothing() {
+    let root = scratch("max-input-export");
+    location_file(&root.join("model"), "1000");
+    let dest = root.join("out");
+
+    let out = cim()
+        .args(["export"])
+        .arg(root.join("model"))
+        .arg("--out")
+        .arg(&dest)
+        .args(["--max-input", "100B"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let written = std::fs::read_dir(&dest).map_or(0, Iterator::count);
+    assert_eq!(written, 0, "no file is written after the budget is hit");
+}
+
+#[test]
+fn max_input_takes_sizes_the_way_people_write_them() {
+    let root = scratch("max-input-forms");
+    location_file(&root.join("model"), "1000");
+    for size in ["8GiB", "512MB", "4096", "4kib", "unlimited", "0"] {
+        let out = cim()
+            .args(["info"])
+            .arg(root.join("model"))
+            .args(["--max-input", size])
+            .output()
+            .unwrap();
+        assert_ne!(out.status.code(), Some(2), "{size}: {out:?}");
+    }
+    for size in ["banana", "1.5GiB", "12XB", "-1", ""] {
+        let out = cim()
+            .args(["info"])
+            .arg(root.join("model"))
+            .args(["--max-input", size])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{size} is refused");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.contains("GiB") && stderr.contains("unlimited"),
+            "{stderr}"
+        );
+    }
+}
+
+/// A change set names the model it was computed against, so applying it to another one is
+/// refused — and the tool says so, exits 1, and writes nothing rather than handing back the
+/// unchanged input under the name of a result.
+#[test]
+fn a_change_set_applied_to_the_wrong_model_is_refused() {
+    let root = scratch("apply-wrong-base");
+    location_file_as(
+        &root.join("base"),
+        "1000",
+        "aaaaaaaa-1111-4111-8111-111111111111",
+    );
+    location_file_as(
+        &root.join("target"),
+        "2000",
+        "bbbbbbbb-2222-4222-8222-222222222222",
+    );
+    let change = root.join("change.xml");
+    let out = cim()
+        .arg("diff")
+        .arg(root.join("base"))
+        .arg(root.join("target"))
+        .arg("--out")
+        .arg(&change)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    let dest = root.join("result");
+    let out = cim()
+        .arg("apply")
+        .arg(root.join("target"))
+        .arg("--change")
+        .arg(&change)
+        .arg("--out")
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("CIM0014") && stderr.contains("aaaaaaaa"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&dest).map_or(0, Iterator::count),
+        0,
+        "nothing written"
+    );
+
+    let out = cim()
+        .arg("apply")
+        .arg(root.join("base"))
+        .arg("--change")
+        .arg(&change)
+        .arg("--out")
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert_ne!(
+        out.status.code(),
+        Some(2),
+        "onto its own base it applies: {out:?}"
+    );
+    assert!(std::fs::read_dir(&dest).map_or(0, Iterator::count) > 0);
 }

@@ -16,10 +16,10 @@ import java.util.TreeMap;
 /**
  * Read a CGMES model set with PowSyBl and print what PowSyBl thinks is in it.
  *
- * <p>This exists to answer one question that cim-rs cannot answer about itself: <em>does
+ * <p>This exists to answer one question that cim-kit cannot answer about itself: <em>does
  * another CGMES implementation, written independently and in another language, see the same
- * grid in the files cim-rs writes as in the files cim-rs read?</em> Round-tripping through
- * cim-rs's own reader cannot answer it — a writer and a reader that share a misunderstanding
+ * grid in the files cim-kit writes as in the files cim-kit read?</em> Round-tripping through
+ * cim-kit's own reader cannot answer it — a writer and a reader that share a misunderstanding
  * agree with each other perfectly.
  *
  * <p>The output is deliberately a summary rather than a dump. Two CGMES files may differ in
@@ -77,7 +77,7 @@ public final class Summarize {
      *
      * <p>Most identifiers here are mRIDs and are compared exactly, which is the point. A
      * few are not: PowSyBl names a tie line by joining the mRIDs of the two dangling lines
-     * it paired, with a `+`, <em>in the order it encountered them</em>. cim-rs writes
+     * it paired, with a `+`, <em>in the order it encountered them</em>. cim-kit writes
      * objects in mRID order — deliberately, so that an unchanged model re-exports
      * byte-identically — which can put the two halves in the other order than the source
      * file did, and the composite name flips.

@@ -37,7 +37,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       # The tag and the manifest are two places that state the version, and a release
-      # where they disagree is one where `cargo install cim-rs@1.2.3` and the GitHub
+      # where they disagree is one where `cargo install cim-kit@1.2.3` and the GitHub
       # release page describe different code. Checked first because it costs nothing and
       # is the mistake most easily made.
       - name: Tag matches the manifest version
@@ -49,7 +49,7 @@ jobs:
           manifest="$(cargo metadata --no-deps --format-version 1 | python3 -c '
           import json, sys
           pkgs = json.load(sys.stdin)["packages"]
-          print(next(p["version"] for p in pkgs if p["name"] == "cim-rs"))')"
+          print(next(p["version"] for p in pkgs if p["name"] == "cim-kit"))')"
           echo "version=$manifest" >> "$GITHUB_OUTPUT"
           if [ "${{ github.event_name }}" = "push" ]; then
             tag="${GITHUB_REF#refs/tags/v}"
@@ -89,7 +89,7 @@ jobs:
         with:
           # Named, because the workspace also holds `xtask`, which is never published and
           # has no baseline to compare against.
-          package: cim-rs
+          package: cim-kit
           feature-group: all-features
           # Reported, not enforced, while the minor version is the breaking one.
           verbose: true
@@ -207,6 +207,6 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           gh release create "v$VERSION" dist/* \
-            --title "cim-rs $VERSION" \
+            --title "cim-kit $VERSION" \
             --generate-notes \
-            --notes "Install the library with \`cargo add cim-rs\`, or the command line with \`cargo install cim-rs --features cli\`. Prebuilt \`cim\` binaries are attached, each with a SHA-256 checksum."
+            --notes "Install the library with \`cargo add cim-kit\`, or the command line with \`cargo install cim-kit --features cli\`. Prebuilt \`cim\` binaries are attached, each with a SHA-256 checksum."

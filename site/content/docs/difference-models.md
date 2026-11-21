@@ -1,6 +1,6 @@
 +++
 title = "Difference models"
-description = "IEC 61970-552 incremental exchange with cim-rs: read, apply, write and — the operation an EMS actually performs — compute a dm:DifferenceModel from two model states."
+description = "IEC 61970-552 incremental exchange with cim-kit: read, apply, write and — the operation an EMS actually performs — compute a dm:DifferenceModel from two model states."
 weight = 60
 +++
 
@@ -8,18 +8,18 @@ IEC 61970-552 defines `dm:DifferenceModel` as the incremental form of exchange: 
 resending a whole grid model, a producer sends the statements to **retract** and the
 statements to **assert**.
 
-`cim-rs` does all four operations — read, apply, write, and *compute*. The fourth is the one
+`cim-kit` does all four operations — read, apply, write, and *compute*. The fourth is the one
 an EMS performs every time it publishes an update, and it is the side of the standard's own
 round trip most implementations leave open.
 
 ## Computing one
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::diff::DiffOptions;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::diff::DiffOptions;
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     let base = Dataset::load_dir(SCHEMA, "before")?;
     let updated = Dataset::load_dir(SCHEMA, "after")?;
 
@@ -30,7 +30,7 @@ fn main() -> cim_rs::Result<()> {
     println!("{} to retract, {} to assert",
              change.model.reverse.len(), change.model.forward.len());
 
-    cim_rs::writer::write_difference(
+    cim_kit::writer::write_difference(
         SCHEMA, &change.model, std::io::stdout(), &Default::default())
 }
 ```
@@ -44,17 +44,24 @@ leaks into it.
 left over, class changes included — and the change set survives the trip through its own
 serialized form on the way, because that is how it is actually delivered.
 
+The header names the base: `md:Model.Supersedes` lists the models the change replaces, as
+every change set ENTSO-E publishes does, and the identifier is derived from both sides, so
+the same pair of models always gives the same change file and two different bases never do.
+
 ## Reading and applying one
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     let mut grid = Dataset::load_dir(SCHEMA, "base")?;
     let file = std::io::BufReader::new(std::fs::File::open("change_DIFF.xml")?);
 
-    if let Some(diff) = cim_rs::reader::read_difference(SCHEMA, file, None)? {
+    // The same options as a model file, including its input budget: a change set
+    // arrives from somebody else too.
+    let options = ReadOptions::default();
+    if let Some(diff) = cim_kit::reader::read_difference(SCHEMA, file, None, &options)? {
         let report = grid.apply_difference(&diff);   // retract, re-type, assert
         grid.prune_empty();                          // 552 has no "delete object" statement
         println!("{} finding(s)", report.len());
@@ -65,6 +72,28 @@ fn main() -> cim_rs::Result<()> {
 
 Difference files read as part of a model set are retained, so `save_as_loaded` writes the
 whole set back including its change files.
+
+### A change set applies to its own base, and only there
+
+A change set is a statement about one model state. Before any statement lands,
+`apply_difference` checks two things, and refuses — one `CIM0014` error, the dataset
+untouched — when either fails:
+
+- **every model it supersedes is the state this dataset holds**: a loaded file, or a change
+  set applied earlier. Once a change has applied, the model it superseded is no longer held,
+  so a second variant computed against the same base is refused rather than layered on top;
+- **every `dm:preconditions` statement holds**. Preconditions are read and written like the
+  other two sets; every published change set leaves them empty.
+
+Identifiers are compared as identifiers, so hyphens and letter case never cause a refusal.
+A model built in memory has no header identifiers and is not checked; nor is a change set
+naming no base. A caller who knows better clears `diff.header.supersedes` or
+`diff.preconditions`. A *retraction* that does not hold is still only a warning: published
+change sets reconcile files that disagree, so it is evidence rather than grounds to refuse.
+
+The check found its first case in this repository's own suite: a CGMES 2.4.15 test applied
+Equipment and Topology change sets to an archive holding only Steady State Hypothesis
+files — every retraction a warning, every assertion an object made from nothing — and passed.
 
 ### Order matters, and it is the standard's
 

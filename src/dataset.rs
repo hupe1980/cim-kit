@@ -64,6 +64,11 @@ pub struct Dataset {
     /// Objects each loaded file contributed, indexed by header slot.
     by_source: Vec<Vec<ObjectId>>,
     differences: Vec<DifferenceModel>,
+    /// Identifiers of the change sets applied to this dataset, which count as loaded
+    /// models when the next change set names what it supersedes.
+    applied: Vec<Mrid>,
+    /// Models an applied change set superseded: no longer the state this dataset holds.
+    superseded: Vec<Mrid>,
     link_policy: LinkPolicy,
     /// Single-valued attributes two files gave different values for.
     conflicts: Vec<MergeConflict>,
@@ -103,6 +108,8 @@ impl Dataset {
             headers: Vec::new(),
             by_source: Vec::new(),
             differences: Vec::new(),
+            applied: Vec::new(),
+            superseded: Vec::new(),
             link_policy: LinkPolicy::default(),
             conflicts: Vec::new(),
             conflicts_dropped: 0,
@@ -201,6 +208,24 @@ impl Dataset {
         &self.differences
     }
 
+    /// The model states this dataset holds now: its headers' identifiers, less every model
+    /// an applied change set superseded, plus the change sets applied. A difference file
+    /// merely *read* as part of a model set is not among them — it has not been applied —
+    /// and neither is a model a change set has replaced, which is why a second variant
+    /// computed against the same base is refused after the first.
+    pub fn model_ids(&self) -> impl Iterator<Item = &Mrid> + '_ {
+        self.headers
+            .iter()
+            .filter_map(|h| h.id.as_ref())
+            .filter(|id| !self.superseded.contains(id))
+            .chain(&self.applied)
+    }
+
+    pub(crate) fn record_applied(&mut self, id: Option<Mrid>, superseded: &[Mrid]) {
+        self.superseded.extend(superseded.iter().cloned());
+        self.applied.extend(id);
+    }
+
     pub fn push_difference(&mut self, diff: DifferenceModel) {
         self.differences.push(diff);
     }
@@ -279,9 +304,9 @@ impl Dataset {
         feature = "cgmes3",
         doc = r#"
 ```no_run
-# use cim_rs::prelude::*;
-# use cim_rs::cgmes3::SCHEMA;
-# fn main() -> cim_rs::Result<()> {
+# use cim_kit::prelude::*;
+# use cim_kit::cgmes3::SCHEMA;
+# fn main() -> cim_kit::Result<()> {
 let mut model = Dataset::new(SCHEMA);
 for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
     .map(|f| Dataset::load(SCHEMA, [f]))
@@ -314,6 +339,8 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
         for d in other.differences {
             self.push_difference(d);
         }
+        self.applied.extend(other.applied);
+        self.superseded.extend(other.superseded);
 
         // `other`'s handles do not survive the move — its objects merge into whatever this
         // dataset already holds under the same identifier — so the per-file index is

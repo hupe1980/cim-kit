@@ -7,8 +7,9 @@
 //! toolchain, and it never holds the document in memory.
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io::BufRead;
+use std::io::{self, BufRead, Read};
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -62,6 +63,17 @@ pub struct ReadOptions {
     /// and stops recording, closing the report with a note saying so, so nothing is
     /// silently truncated. Zero means no limit.
     pub max_diagnostics: usize,
+    /// Stop reading after this many bytes of input. Zero means no limit.
+    ///
+    /// The bytes counted are the ones the parser accepts — for a zip archive, the
+    /// *decompressed* bytes of its entries — summed across one load call, so a directory
+    /// or an archive of many entries shares one budget. Past it the read fails with
+    /// [`Error::InputTooLarge`], never with a diagnostic: what was read is not the model.
+    ///
+    /// The default, [`ReadOptions::DEFAULT_MAX_INPUT_BYTES`], is there because a dataset
+    /// grows linearly in what it accepts, so without one a 2 MB archive that inflates to
+    /// 50 GB is a request for 50 GB of memory.
+    pub max_input_bytes: u64,
 }
 
 impl Default for ReadOptions {
@@ -72,6 +84,7 @@ impl Default for ReadOptions {
             report_deprecated: false,
             report_non_conforming_mrids: false,
             max_diagnostics: ReadOptions::DEFAULT_MAX_DIAGNOSTICS,
+            max_input_bytes: ReadOptions::DEFAULT_MAX_INPUT_BYTES,
         }
     }
 }
@@ -79,6 +92,14 @@ impl Default for ReadOptions {
 impl ReadOptions {
     /// How many diagnostics one read records before it stops recording.
     pub const DEFAULT_MAX_DIAGNOSTICS: usize = 10_000;
+
+    /// How many bytes one load call accepts by default: 2 GiB.
+    ///
+    /// The largest document either published conformity corpus contains is 80 MB
+    /// (`RealGrid_EQ.xml`) and the largest model set about 112 MiB, so this is roughly
+    /// eighteen times the biggest real input there is — room for merged pan-European
+    /// models, and still a bound. Raise it with [`ReadOptions::with_max_input_bytes`].
+    pub const DEFAULT_MAX_INPUT_BYTES: u64 = 2 << 30;
 
     /// Tolerant defaults, suitable for real-world exchange files.
     pub fn lenient() -> ReadOptions {
@@ -105,7 +126,128 @@ impl ReadOptions {
         self.max_diagnostics = max;
         self
     }
+
+    /// Cap the bytes one load call accepts. Zero means no limit.
+    pub fn with_max_input_bytes(mut self, max: u64) -> Self {
+        self.max_input_bytes = max;
+        self
+    }
 }
+
+/// The input budget of one load call, shared by every document it reads.
+///
+/// Counted where the parser *consumes* input rather than where a file is read, which is
+/// what makes it count decompressed bytes and never an archive's own claim about its
+/// sizes. It overshoots by at most one byte.
+#[derive(Debug)]
+pub(crate) struct Budget {
+    limit: u64,
+    used: Cell<u64>,
+    tripped: Cell<bool>,
+}
+
+impl Budget {
+    pub(crate) fn new(options: &ReadOptions) -> Budget {
+        Budget {
+            limit: options.max_input_bytes,
+            used: Cell::new(0),
+            tripped: Cell::new(false),
+        }
+    }
+
+    /// `input`, charged against this budget.
+    pub(crate) fn meter<R: BufRead>(&self, input: R) -> Metered<'_, R> {
+        Metered {
+            inner: input,
+            used: self.used.get(),
+            // Zero is "no limit"; u64::MAX makes that the same comparison as any other.
+            limit: if self.limit == 0 {
+                u64::MAX
+            } else {
+                self.limit
+            },
+            budget: self,
+        }
+    }
+
+    /// Turn whatever error the parser surfaced into `InputTooLarge` when it was the budget
+    /// that stopped it.
+    ///
+    /// quick-xml reports the refusal as its own I/O error, which the reader flattens into
+    /// a string; recognising it by a flag rather than by that string keeps the typed error
+    /// independent of either.
+    pub(crate) fn check<T>(&self, result: Result<T>, source: Option<&str>) -> Result<T> {
+        match result {
+            Err(_) if self.tripped.get() => Err(Error::InputTooLarge {
+                limit: self.limit,
+                read: self.used.get(),
+                source: source.map(str::to_owned),
+            }),
+            other => other,
+        }
+    }
+
+    pub(crate) fn tripped(&self) -> bool {
+        self.tripped.get()
+    }
+}
+
+/// A [`BufRead`] that refuses to hand out more input once its [`Budget`] is spent.
+///
+/// The count lives in the reader itself and is written back to the shared budget when the
+/// reader is dropped, because the parser calls `fill_buf` and `consume` for nearly every
+/// event and this is the hot path of every read.
+pub(crate) struct Metered<'a, R> {
+    inner: R,
+    used: u64,
+    limit: u64,
+    budget: &'a Budget,
+}
+
+impl<R> Drop for Metered<'_, R> {
+    fn drop(&mut self) {
+        self.budget.used.set(self.used);
+    }
+}
+
+impl<R: BufRead> Read for Metered<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let available = self.fill_buf()?;
+        let n = available.len().min(out.len());
+        out[..n].copy_from_slice(&available[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl<R: BufRead> BufRead for Metered<'_, R> {
+    #[inline]
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.used > self.limit {
+            self.budget.tripped.set(true);
+            self.budget.used.set(self.used);
+            return Err(io::Error::other("input budget exceeded"));
+        }
+        // Never offer more than one byte past the budget. An in-memory reader hands out
+        // everything it has in one slice, and a parser may take all of it in one step, so
+        // without this the overshoot would be the rest of the input rather than a byte.
+        let room = self.limit - self.used;
+        let buf = self.inner.fill_buf()?;
+        Ok(match usize::try_from(room) {
+            Ok(room) if room < buf.len() => &buf[..=room],
+            _ => buf,
+        })
+    }
+
+    #[inline]
+    fn consume(&mut self, amt: usize) {
+        self.used = self.used.saturating_add(amt as u64);
+        self.inner.consume(amt);
+    }
+}
+
+/// How much of a document [`sniff`] reads before concluding it names no known vocabulary.
+const SNIFF_PREFIX: u64 = 1 << 20;
 
 /// Result of reading one document.
 #[derive(Debug)]
@@ -125,9 +267,22 @@ pub fn read_into<R: BufRead>(
     source: Option<&str>,
     options: &ReadOptions,
 ) -> Result<ReadOutcome> {
+    let budget = Budget::new(options);
+    read_into_within(dataset, input, source, options, &budget)
+}
+
+/// [`read_into`], charged against a budget the caller shares across documents.
+pub(crate) fn read_into_within<R: BufRead>(
+    dataset: &mut Dataset,
+    input: R,
+    source: Option<&str>,
+    options: &ReadOptions,
+    budget: &Budget,
+) -> Result<ReadOutcome> {
     let schema = dataset.schema();
     let mut parser = Parser::new(schema, source, options, false);
-    parser.run(input, Some(dataset))
+    let outcome = parser.run(budget.meter(input), Some(dataset));
+    budget.check(outcome, source)
 }
 
 /// Read only the header of a document, without storing objects.
@@ -139,8 +294,10 @@ pub fn read_header<R: BufRead>(
     source: Option<&str>,
 ) -> Result<Option<ModelHeader>> {
     let options = ReadOptions::default();
+    let budget = Budget::new(&options);
     let mut parser = Parser::new(schema, source, &options, true);
-    Ok(parser.run(input, None)?.header)
+    let outcome = parser.run(budget.meter(input), None);
+    Ok(budget.check(outcome, source)?.header)
 }
 
 /// Identify which schema vintage a document is written against, reading only its root.
@@ -150,20 +307,28 @@ pub fn read_header<R: BufRead>(
 /// namespaces — a document this build has no feature for, or not a CIM/XML document at all.
 ///
 /// ```no_run
-/// # fn main() -> cim_rs::Result<()> {
+/// # fn main() -> cim_kit::Result<()> {
 /// let file = std::io::BufReader::new(std::fs::File::open("EQ.xml")?);
-/// let schema = cim_rs::reader::sniff(file)?.expect("a known CIM vintage");
-/// let mut ds = cim_rs::Dataset::new(schema);
+/// let schema = cim_kit::reader::sniff(file)?.expect("a known CIM vintage");
+/// let mut ds = cim_kit::Dataset::new(schema);
 /// # Ok(()) }
 /// ```
+///
+/// Only the first MiB is read: the vocabulary is declared on the root element, and
+/// [`detect_vintage`](crate::load::detect_vintage) sniffs every file of a set before
+/// loading any, so an unbounded sniff would be a second, uncounted pass over the input.
 pub fn sniff<R: BufRead>(input: R) -> Result<Option<&'static Schema>> {
-    let mut reader = Reader::from_reader(input);
+    let mut reader = Reader::from_reader(input.take(SNIFF_PREFIX));
     reader.config_mut().check_end_names = false;
     let mut buf = Vec::new();
     loop {
-        let ev = reader
-            .read_event_into(&mut buf)
-            .map_err(|e| Error::Xml(e.to_string()))?;
+        let ev = match reader.read_event_into(&mut buf) {
+            Ok(ev) => ev,
+            // Cut off mid-token by the prefix: not a malformed document, just one whose
+            // vocabulary is not declared where every producer declares it.
+            Err(_) if reader.get_ref().limit() == 0 => return Ok(None),
+            Err(e) => return Err(Error::Xml(e.to_string())),
+        };
         let e = match ev {
             Event::Eof => return Ok(None),
             Event::Start(e) | Event::Empty(e) => e,
@@ -190,14 +355,19 @@ pub fn sniff<R: BufRead>(input: R) -> Result<Option<&'static Schema>> {
 }
 
 /// Read a difference model document.
+///
+/// `options` bound it the way they bound an instance file — a change set arrives from
+/// somebody else too.
 pub fn read_difference<R: BufRead>(
     schema: &'static Schema,
     input: R,
     source: Option<&str>,
+    options: &ReadOptions,
 ) -> Result<Option<DifferenceModel>> {
-    let options = ReadOptions::default();
-    let mut parser = Parser::new(schema, source, &options, false);
-    Ok(parser.run(input, None)?.difference)
+    let budget = Budget::new(options);
+    let mut parser = Parser::new(schema, source, options, false);
+    let outcome = parser.run(budget.meter(input), None);
+    Ok(budget.check(outcome, source)?.difference)
 }
 
 // ---------------------------------------------------------------------------
@@ -276,7 +446,8 @@ struct State {
     /// Subject of the statement group being read: identifier, class and whether the
     /// group introduced it with `rdf:ID`.
     diff_subject: Option<(Mrid, Option<QualifiedName>, bool)>,
-    diff_forward: bool,
+    /// Which statement set of a difference model is being read.
+    diff_set: DiffSet,
     /// This file's slot among the dataset's headers, so an export can put each object
     /// back in the file it came from.
     source: Option<usize>,
@@ -300,6 +471,10 @@ struct Parser<'a> {
     /// Raw element QName -> resolution. Instance documents repeat a small set of element
     /// names many thousands of times, so this cache removes nearly all lookup cost.
     cache: HashMap<Vec<u8>, Resolved>,
+    /// Undefined entity references met in attribute values since the last element,
+    /// reported once the element is handled. `attr` borrows the parser immutably so that
+    /// it can lend from the element, hence the cell.
+    undefined_entities: RefCell<Vec<String>>,
 }
 
 impl<'a> Parser<'a> {
@@ -318,6 +493,56 @@ impl<'a> Parser<'a> {
             truncated: false,
             ns: HashMap::new(),
             cache: HashMap::new(),
+            undefined_entities: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Report the undefined entities `attr` met in the element just handled.
+    ///
+    /// Runs for every element and almost never has anything to do, so the check is inline
+    /// and the work is not.
+    #[inline]
+    fn flush_undefined_entities(&mut self, pos: u64) {
+        if !self.undefined_entities.get_mut().is_empty() {
+            self.report_undefined_entities(pos);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_undefined_entities(&mut self, pos: u64) {
+        let names = std::mem::take(self.undefined_entities.get_mut());
+        for name in names {
+            self.diag(undefined_entity(&name), pos);
+        }
+    }
+
+    /// An attribute's value, normalized per XML 1.0 — and, like element text, with any
+    /// entity this reader does not define kept literally rather than failing the document.
+    ///
+    /// quick-xml refuses an unknown entity in an attribute outright, which made one
+    /// `&x;` in an `rdf:resource` fail a whole document that a stray `&x;` in element
+    /// text merely passed through. Neither was right: both are now kept and reported.
+    fn attr_value<'e>(
+        &self,
+        attr: &quick_xml::events::attributes::Attribute<'e>,
+    ) -> Result<Cow<'e, str>> {
+        use quick_xml::escape::EscapeError;
+        match attr.normalized_value(quick_xml::XmlVersion::Explicit1_0) {
+            Ok(v) => Ok(v),
+            Err(quick_xml::Error::Escape(EscapeError::UnrecognizedEntity(..))) => {
+                let (escaped, names) = escape_undefined_entities(&attr.value);
+                self.undefined_entities.borrow_mut().extend(names);
+                let rewritten = quick_xml::events::attributes::Attribute {
+                    key: attr.key,
+                    value: Cow::Owned(escaped),
+                };
+                let value = rewritten
+                    .normalized_value(quick_xml::XmlVersion::Explicit1_0)
+                    .map_err(|e| Error::Xml(e.to_string()))?;
+                Ok(Cow::Owned(value.into_owned()))
+            }
+            Err(e) => Err(Error::Xml(e.to_string())),
         }
     }
 
@@ -403,6 +628,7 @@ impl<'a> Parser<'a> {
 
                 Event::Start(e) => {
                     let next = self.on_open(&e, false, ctx, &mut st, pos)?;
+                    self.flush_undefined_entities(pos);
                     stack.push(ctx);
                     ctx = next;
                 }
@@ -412,6 +638,7 @@ impl<'a> Parser<'a> {
                     // stack is untouched.
                     let saved = ctx;
                     let entered = self.on_open(&e, true, ctx, &mut st, pos)?;
+                    self.flush_undefined_entities(pos);
                     match entered {
                         // An object with no properties is written `<cim:Class rdf:ID="…"/>`.
                         // It closes immediately, so commit it here — otherwise it would be
@@ -455,6 +682,7 @@ impl<'a> Parser<'a> {
                 // the character, so `A &amp; B` reads back as `A  B`. The round-trip test
                 // over XML special characters is what says otherwise.
                 Event::GeneralRef(r) if ctx == Ctx::Text => {
+                    let mut undefined = None;
                     if let Some(p) = st.pending.as_mut() {
                         match r.resolve_char_ref() {
                             // A numeric character reference: `&#13;` or `&#x0D;`.
@@ -470,10 +698,16 @@ impl<'a> Parser<'a> {
                                         p.text.push('&');
                                         p.text.push_str(name);
                                         p.text.push(';');
+                                        undefined = Some(name.to_owned());
                                     }
                                 }
                             }
                         }
+                    }
+                    // Kept, because it loses least — and said, because keeping it is a
+                    // tolerance like any other.
+                    if let Some(name) = undefined {
+                        self.diag(undefined_entity(&name), pos);
                     }
                 }
 
@@ -868,7 +1102,7 @@ impl<'a> Parser<'a> {
                     let res = res.trim().to_owned();
                     push_statement(
                         &mut st.difference,
-                        st.diff_forward,
+                        st.diff_set,
                         Statement {
                             subject,
                             class,
@@ -890,7 +1124,7 @@ impl<'a> Parser<'a> {
                         defines_subject,
                         ns,
                         local,
-                        forward: st.diff_forward,
+                        set: st.diff_set,
                     },
                     text: String::new(),
                 });
@@ -1025,8 +1259,17 @@ impl<'a> Parser<'a> {
             return Ok(Ctx::Skip);
         };
         // Difference statement sets live inside the header element.
-        if ns == DM_NS && (local == "forwardDifferences" || local == "reverseDifferences") {
-            st.diff_forward = local == "forwardDifferences";
+        let set = match (ns == DM_NS, local.as_str()) {
+            (true, "forwardDifferences") => Some(DiffSet::Forward),
+            (true, "reverseDifferences") => Some(DiffSet::Reverse),
+            // Read like the other two. It used to fall through to the header-text path,
+            // whose nested markup is skipped — so a change set's preconditions were lost on
+            // the way in and absent on the way out, without a word.
+            (true, "preconditions") => Some(DiffSet::Preconditions),
+            _ => None,
+        };
+        if let Some(set) = set {
+            st.diff_set = set;
             if st.difference.is_none() {
                 st.difference = Some(DifferenceModel::default());
             }
@@ -1329,10 +1572,10 @@ impl<'a> Parser<'a> {
                 defines_subject,
                 ns,
                 local,
-                forward,
+                set,
             } => push_statement(
                 &mut st.difference,
-                forward,
+                set,
                 Statement {
                     subject,
                     class,
@@ -1381,10 +1624,7 @@ impl<'a> Parser<'a> {
         for attr in e.attributes().with_checks(false) {
             let attr = attr?;
             let key = attr.key.as_ref();
-            let value = attr
-                .normalized_value(quick_xml::XmlVersion::Explicit1_0)
-                .map_err(|e| Error::Xml(e.to_string()))?
-                .into_owned();
+            let value = self.attr_value(&attr)?.into_owned();
             if let Some(prefix) = key.strip_prefix("xmlns:") {
                 self.ns.insert(prefix.as_bytes().to_vec(), value);
             } else if key == "xmlns" {
@@ -1417,13 +1657,47 @@ impl<'a> Parser<'a> {
             if self.ns.get(prefix.as_bytes()).map(String::as_str) != Some(ns) {
                 continue;
             }
-            return Ok(Some(
-                attr.normalized_value(quick_xml::XmlVersion::Explicit1_0)
-                    .map_err(|e| Error::Xml(e.to_string()))?,
-            ));
+            return Ok(Some(self.attr_value(&attr)?));
         }
         Ok(None)
     }
+}
+
+/// The diagnostic for an entity reference this reader keeps as text.
+fn undefined_entity(name: &str) -> Diagnostic {
+    Diagnostic::warning(
+        Rule::InvalidValue,
+        format!(
+            "undefined entity &{name}; kept as text: CIM/XML documents declare no DTD, so \
+             only the five predefined entities and character references are expanded"
+        ),
+    )
+}
+
+/// `raw` with every `&name;` that is neither predefined nor a character reference turned
+/// into `&amp;name;`, so that normalizing it keeps the reference as text; and the names.
+fn escape_undefined_entities(raw: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut names = Vec::new();
+    let mut rest = raw;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let name = after.split_once(';').map(|(n, _)| n);
+        match name {
+            Some(n)
+                if !n.starts_with('#')
+                    && quick_xml::escape::resolve_predefined_entity(n).is_none() =>
+            {
+                out.push_str("&amp;");
+                names.push(n.to_owned());
+            }
+            _ => out.push('&'),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    (out, names)
 }
 
 /// Whether an element carries an `xmlns` declaration, without parsing its attributes.
@@ -1484,12 +1758,21 @@ fn apply_header_text(
     }
 }
 
-fn push_statement(difference: &mut Option<DifferenceModel>, forward: bool, s: Statement) {
+/// The three statement sets of a `dm:DifferenceModel`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DiffSet {
+    Preconditions,
+    #[default]
+    Reverse,
+    Forward,
+}
+
+fn push_statement(difference: &mut Option<DifferenceModel>, set: DiffSet, s: Statement) {
     let d = difference.get_or_insert_with(DifferenceModel::default);
-    if forward {
-        d.forward.push(s);
-    } else {
-        d.reverse.push(s);
+    match set {
+        DiffSet::Preconditions => d.preconditions.push(s),
+        DiffSet::Reverse => d.reverse.push(s),
+        DiffSet::Forward => d.forward.push(s),
     }
 }
 
@@ -1516,6 +1799,6 @@ enum TextTarget {
         defines_subject: bool,
         ns: String,
         local: String,
-        forward: bool,
+        set: DiffSet,
     },
 }

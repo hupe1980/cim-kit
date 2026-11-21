@@ -257,7 +257,7 @@ pub fn check_well_formed(text: &str) -> Result<(), String> {
 
     // XML 1.0 §2.2. Checked over the whole document rather than per event: it constrains
     // markup and content alike, and there is no legal position for such a character.
-    if let Some((offset, c)) = cim_rs::xml::find_illegal(text) {
+    if let Some((offset, c)) = cim_kit::xml::find_illegal(text) {
         return Err(format!(
             "byte {offset} is U+{:04X}, which XML 1.0's Char production excludes; \
              no escape or numeric reference can represent it",

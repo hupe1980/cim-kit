@@ -30,16 +30,16 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 name = "cim-fuzz"
 version = "0.0.0"
 dependencies = [
- "cim-rs",
+ "cim-kit",
  "libfuzzer-sys",
- "quick-xml",
+ "quick-xml 0.41.0",
 ]
 
 [[package]]
-name = "cim-rs"
-version = "0.1.0"
+name = "cim-kit"
+version = "0.4.0"
 dependencies = [
- "quick-xml",
+ "quick-xml 0.42.0",
 ]
 
 [[package]]
@@ -96,6 +96,15 @@ name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr",
 ]

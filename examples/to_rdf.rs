@@ -14,11 +14,11 @@
 //! validating a merged graph against one profile's shapes reports violations no instance
 //! file could have had.
 
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::prelude::*;
-use cim_rs::rdf::{RdfOptions, Syntax};
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
+use cim_kit::rdf::{RdfOptions, Syntax};
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(input) = args.next() else {
         eprintln!("usage: to_rdf <model-directory> [PROFILE]");
@@ -38,7 +38,7 @@ fn main() -> cim_rs::Result<()> {
         SCHEMA.profile(profile).keyword
     );
 
-    cim_rs::rdf::write(
+    cim_kit::rdf::write(
         &ds,
         std::io::BufWriter::new(std::io::stdout().lock()),
         &RdfOptions::new(Syntax::Turtle).profiles(profile.mask()),

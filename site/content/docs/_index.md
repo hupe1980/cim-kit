@@ -1,18 +1,18 @@
 +++
 title = "Documentation"
-description = "Guide to cim-rs: reading and writing CGMES model sets, validating them against the profile, exporting typed RDF, and computing difference models."
+description = "Guide to cim-kit: reading and writing CGMES model sets, validating them against the profile, exporting typed RDF, and computing difference models."
 sort_by = "weight"
 template = "section.html"
 page_template = "page.html"
 +++
 
-`cim-rs` is a Rust library and command line for **IEC CIM** grid models, covering the two
+`cim-kit` is a Rust library and command line for **IEC CIM** grid models, covering the two
 profile sets European transmission system operators exchange: **CGMES 3.0**
 (IEC TS 61970-600-1/-2:2021) and **CGMES 2.4.15**.
 
 These pages are the guide. The per-item API reference — every generated class, every
 attribute, with the documentation the standard itself carries — lives on
-[docs.rs](https://docs.rs/cim-rs).
+[docs.rs](https://docs.rs/cim-kit).
 
 ## Where to start
 

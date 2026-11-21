@@ -142,6 +142,11 @@ impl ModelHeader {
 #[derive(Clone, Debug, Default)]
 pub struct DifferenceModel {
     pub header: ModelHeader,
+    /// Statements that must hold in the model before the change applies
+    /// (`dm:preconditions`). Every published change set carries the element and leaves it
+    /// empty; one that does not is refused by
+    /// [`Dataset::apply_difference`](crate::Dataset::apply_difference) when they fail.
+    pub preconditions: Vec<Statement>,
     /// Statements describing the *previous* state, to be removed.
     pub reverse: Vec<Statement>,
     /// Statements describing the *new* state, to be added.

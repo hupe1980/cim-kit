@@ -1,11 +1,62 @@
 # Changelog
 
-Notable changes to `cim-rs`. The format follows [Keep a Changelog][kac] and the versioning
+Notable changes to `cim-kit`. The format follows [Keep a Changelog][kac] and the versioning
 is [SemVer][semver] — before 1.0 the **minor** version is the breaking one, so `0.1` → `0.2`
 is where incompatible changes land.
 
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/
+
+## [0.4.0] — unreleased
+
+Hostile input is bounded, and a change set applies only to the model it was computed
+against. Both found by writing down a threat model for the crate and checking each claim it
+made against the code: the one risk that had been *accepted* rather than mitigated was that
+nothing capped what a load accepts, and the one left *open* was that nothing checked a
+change set's base — which turned out to be wrong in what this crate computes, too.
+
+### Added
+
+- **An input budget.** `ReadOptions::max_input_bytes`, default
+  `DEFAULT_MAX_INPUT_BYTES` (2 GiB), counts the bytes the parser receives — zip entries
+  decompressed, never by their declared size — across one load call. Past it, every load
+  path fails with the new `Error::InputTooLarge`; lenient loading does not downgrade it to a
+  `CIM0022`. `0` disables it.
+- **`cim --max-input SIZE`** on every reading command (`512MB`, `8GiB`, `unlimited`). Over the
+  budget the tool exits 2, names the value to try next, and writes nothing.
+- `cargo xtask codegen` refuses a vintage whose compound types form a cycle, and prints each
+  vintage's compound nesting depth (CGMES 3.0: 2, CGMES 2.4.15: 1) — the bound the writers'
+  recursion relies on, now checked rather than incidental.
+
+- **A change set applies only to its own base.** `Dataset::apply_difference` refuses —
+  one `CIM0014` error, the dataset untouched — a change set whose `md:Model.Supersedes`
+  names a model that is neither loaded nor an earlier applied change, or whose
+  `dm:preconditions` do not hold. `Dataset::model_ids` says which model states a dataset
+  holds. `cim apply` exits 1 on what applying found, and writes nothing after a refusal.
+- `DifferenceModel::preconditions`: `dm:preconditions` is read and written.
+
+### Changed
+
+- **Renamed: `cim-rs` is now `cim-kit`**, and the library `cim_kit` — the name its sibling
+  crates share. `cim-rs` 0.1–0.3 stay on crates.io; nothing else about the API changes with
+  the name. The repository and the documentation moved with it
+  (`github.com/hupe1980/cim-kit`, `hupe1980.github.io/cim-kit`). The binary is still `cim`.
+- **Breaking:** `difference_to` names the **base** in `md:Model.Supersedes`, as every
+  published change set does — it named the target — and derives the change set's identifier
+  from both sides, so every computed change set's header bytes change.
+- `CIM0014` now also covers a change set refused on apply.
+- **Breaking:** `reader::read_difference` takes `&ReadOptions`, so a change set is bounded
+  like the model it changes.
+- `reader::sniff` reads at most the first MiB of a document.
+
+### Fixed
+
+- **`dm:preconditions` is no longer dropped.** It was read as header text, whose markup is
+  skipped, so a change set's preconditions vanished on read and were missing on write.
+- **An undefined entity in an attribute value no longer fails the document.**
+  `rdf:resource="#_&x;"` was a hard `Error::Xml` even under lenient reading, while the same
+  reference in element text passed through silently. Both are now kept as text and reported
+  as `CIM0003`.
 
 ## [0.3.0] — 2026-09-19
 
@@ -143,6 +194,6 @@ object store with multi-profile merge, streaming CIM/XML reader and writer, prof
 validation with stable rule codes, typed RDF export, difference models read, applied,
 written and computed, and the `cim` command line.
 
-[0.3.0]: https://github.com/hupe1980/cim-rs/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/hupe1980/cim-rs/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/hupe1980/cim-rs/releases/tag/v0.1.0
+[0.3.0]: https://github.com/hupe1980/cim-kit/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/hupe1980/cim-kit/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/hupe1980/cim-kit/releases/tag/v0.1.0

@@ -6,7 +6,7 @@
 //! compares our output to the input we parsed; `check_well_formed` and `check_ntriples`
 //! judge it against grammars we implemented; even the SHACL run, which uses a real engine,
 //! is driven by shapes we selected against a graph we produced. All of it can be true while
-//! `cim-rs` misunderstands CGMES in a way that is *internally consistent* — a writer and a
+//! `cim-kit` misunderstands CGMES in a way that is *internally consistent* — a writer and a
 //! reader that share a misconception agree with each other perfectly, and a round trip is
 //! exactly the test that cannot see one.
 //!
@@ -15,7 +15,7 @@
 //!
 //! * **PowSyBl** (Java, LF Energy) imports a CGMES model set into its own network object
 //!   model. It is asked what it found in the *original* published files and what it found
-//!   in `cim-rs`'s re-export of them. The two answers must be identical — same counts of
+//!   in `cim-kit`'s re-export of them. The two answers must be identical — same counts of
 //!   every kind of equipment, and the same set of identifiers. That is the strongest
 //!   statement available about a serializer: *a different implementation cannot tell our
 //!   output apart from the input.*
@@ -60,8 +60,8 @@ const DEFAULT_MODEL: &str = "concepts/references/test-models/cas-3.0.3/\
 
 /// Image tags. Pinned by content in the sense that the Dockerfiles pin their dependencies;
 /// the tag only has to be stable enough not to collide with anything else on the machine.
-const POWSYBL_IMAGE: &str = "cim-rs-crossvalidate-powsybl:local";
-const RDFLIB_IMAGE: &str = "cim-rs-crossvalidate-rdflib:local";
+const POWSYBL_IMAGE: &str = "cim-kit-crossvalidate-powsybl:local";
+const RDFLIB_IMAGE: &str = "cim-kit-crossvalidate-rdflib:local";
 
 /// A model set as given on the command line: a directory of instance files, or the single
 /// zip archive a CGMES exchange is normally packaged as.
@@ -158,7 +158,7 @@ fn powsybl(root: &Path, model: &Path, input: &Input, tmp: &Path, vintage: &str) 
     if identifiables == 0 {
         bail!(
             "PowSyBl built an empty network from the *original* files, so it cannot say \
-             anything about ours; the model set or the importer is the problem, not cim-rs"
+             anything about ours; the model set or the importer is the problem, not cim-kit"
         );
     }
 

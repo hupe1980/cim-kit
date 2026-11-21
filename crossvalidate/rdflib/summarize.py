@@ -1,6 +1,6 @@
-"""Parse cim-rs's RDF export with rdflib and print what rdflib thinks is in it.
+"""Parse cim-kit's RDF export with rdflib and print what rdflib thinks is in it.
 
-The counterpart of the PowSyBl check, for the other output format. `cim-rs` claims its RDF
+The counterpart of the PowSyBl check, for the other output format. `cim-kit` claims its RDF
 export is ordinary RDF that any toolchain can load — the whole point of `src/rdf.rs`, since
 CIM/XML itself is not RDF/XML and carries no datatypes. The repository already checks that
 output against a hand-written N-Triples grammar and against ENTSO-E's SHACL shapes, but

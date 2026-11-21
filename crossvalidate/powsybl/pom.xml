@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Cross-validation harness: PowSyBl reading what cim-rs writes.
+  Cross-validation harness: PowSyBl reading what cim-kit writes.
 
   This project is repository machinery and is never published. It exists so that a real,
-  independently written CGMES implementation can be pointed at cim-rs's output, which is
-  the only way to check a claim cim-rs cannot check about itself.
+  independently written CGMES implementation can be pointed at cim-kit's output, which is
+  the only way to check a claim cim-kit cannot check about itself.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -53,7 +53,7 @@
          store rdf4j" at read time rather than at startup.
 
          Worth noting for what this cross-validation is: PowSyBl reads CGMES by way of a
-         general RDF toolchain, where cim-rs reads it with a purpose-built parser for the
+         general RDF toolchain, where cim-kit reads it with a purpose-built parser for the
          61970-552 subset. Two implementations sharing a misconception is exactly what a
          self-check cannot rule out — two that do not even share an approach is as
          independent as this gets. -->

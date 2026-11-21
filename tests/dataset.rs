@@ -5,9 +5,9 @@
 
 mod common;
 
-use cim_rs::cgmes3::{SCHEMA, attributes, classes};
-use cim_rs::prelude::*;
-use cim_rs::reader::read_into;
+use cim_kit::cgmes3::{SCHEMA, attributes, classes};
+use cim_kit::prelude::*;
+use cim_kit::reader::read_into;
 
 fn doc(profile_iri: &str, id: &str, body: &str) -> String {
     format!(
@@ -113,10 +113,10 @@ fn merging_across_vintages_is_refused_rather_than_silently_wrong() {
     #[cfg(feature = "cgmes2")]
     {
         let mut three = Dataset::new(SCHEMA);
-        let two = Dataset::new(cim_rs::cgmes2::SCHEMA);
+        let two = Dataset::new(cim_kit::cgmes2::SCHEMA);
         let err = three.merge(two).expect_err("vintages must not mix");
         assert!(
-            matches!(err, cim_rs::Error::SchemaMismatch { .. }),
+            matches!(err, cim_kit::Error::SchemaMismatch { .. }),
             "{err:?}"
         );
     }
@@ -127,7 +127,7 @@ fn merging_across_vintages_is_refused_rather_than_silently_wrong() {
 #[test]
 fn instance_files_finds_a_model_set_in_a_directory() {
     let root = require_corpus!(common::cgmes3_model("MicroGrid/MicroGid-BaseCase"));
-    let files = cim_rs::instance_files(&root);
+    let files = cim_kit::instance_files(&root);
     assert!(files.len() > 4, "found {} files", files.len());
     assert!(files.windows(2).all(|w| w[0] <= w[1]), "not sorted");
     assert!(files.iter().all(|p| p.is_file()));
@@ -137,7 +137,7 @@ fn instance_files_finds_a_model_set_in_a_directory() {
     assert_eq!(ds.headers().len(), files.len());
 
     // A single file is returned as itself, so callers need no special case.
-    assert_eq!(cim_rs::instance_files(&files[0]), vec![files[0].clone()]);
+    assert_eq!(cim_kit::instance_files(&files[0]), vec![files[0].clone()]);
 }
 
 /// A value filed under an attribute the object's class does not have is examined by
@@ -154,15 +154,15 @@ fn a_value_its_class_cannot_carry_is_reported_rather_than_silently_dropped() {
 
     let report = ds.validate();
     let finding = report
-        .by_rule(cim_rs::Rule::UnknownAttribute)
+        .by_rule(cim_kit::Rule::UnknownAttribute)
         .find(|d| d.attribute == Some("ACLineSegment.r"))
         .expect("the stranded value is reported");
-    assert_eq!(finding.severity, cim_rs::Severity::Error);
+    assert_eq!(finding.severity, cim_kit::Severity::Error);
     assert_eq!(finding.class, Some("Terminal"));
 
     // And the writer really would drop it, which is what makes the finding worth having.
     let mut out = Vec::new();
-    cim_rs::writer::write(&ds, &mut out, &Default::default()).expect("write");
+    cim_kit::writer::write(&ds, &mut out, &Default::default()).expect("write");
     assert!(
         !String::from_utf8(out).unwrap().contains("ACLineSegment.r"),
         "the value is not written, which is exactly why it must be reported"
@@ -199,7 +199,7 @@ fn reclassifying_sideways_sheds_the_values_the_new_class_cannot_carry() {
     );
     assert_eq!(
         ds.validate()
-            .by_rule(cim_rs::Rule::UnknownAttribute)
+            .by_rule(cim_kit::Rule::UnknownAttribute)
             .count(),
         0,
         "nothing is left stranded on the new class"

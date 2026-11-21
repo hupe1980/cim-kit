@@ -1,4 +1,4 @@
-# rdflib, containerised, as an independent parser of cim-rs's RDF export.
+# rdflib, containerised, as an independent parser of cim-kit's RDF export.
 #
 # Pinned for the same reason the PowSyBl image is: a reference implementation that moves on
 # its own turns a cross-validation failure into somebody else's changelog.

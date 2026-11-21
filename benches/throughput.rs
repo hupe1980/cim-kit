@@ -5,13 +5,13 @@
 //! corpus *is* present, the largest published model is measured too — that is the number
 //! worth quoting, since synthetic data cannot reproduce real attribute distributions.
 //!
-//! Run with `cargo bench -p cim-rs`.
+//! Run with `cargo bench -p cim-kit`.
 
 use std::hint::black_box;
 use std::time::Instant;
 
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
 
 const NS: &str = "http://iec.ch/TC57/CIM100#";
 
@@ -134,38 +134,38 @@ fn bench_synthetic() {
     let mut objects = 0;
     measure("read", bytes, OBJECTS, || {
         let mut ds = Dataset::new(SCHEMA);
-        cim_rs::reader::read_into(&mut ds, doc.as_bytes(), None, &ReadOptions::lenient()).unwrap();
+        cim_kit::reader::read_into(&mut ds, doc.as_bytes(), None, &ReadOptions::lenient()).unwrap();
         objects = ds.len();
         black_box(&ds);
     })
     .report();
 
     let mut ds = Dataset::new(SCHEMA);
-    cim_rs::reader::read_into(&mut ds, doc.as_bytes(), None, &ReadOptions::lenient()).unwrap();
+    cim_kit::reader::read_into(&mut ds, doc.as_bytes(), None, &ReadOptions::lenient()).unwrap();
 
     let mut out_bytes = 0u64;
     measure("write", bytes, ds.len(), || {
         let mut buf = Vec::with_capacity(bytes as usize);
-        cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
+        cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
         out_bytes = buf.len() as u64;
         black_box(&buf);
     })
     .report();
 
     measure("validate", bytes, ds.len(), || {
-        black_box(cim_rs::validate::validate(&ds));
+        black_box(cim_kit::validate::validate(&ds));
     })
     .report();
 
     measure("inverse index", bytes, ds.len(), || {
-        black_box(cim_rs::InverseIndex::build(&ds));
+        black_box(cim_kit::InverseIndex::build(&ds));
     })
     .report();
 
     // Traversal cost: the operation model code actually spends its time in.
     measure("typed traversal", bytes, ds.len(), || {
         let mut sum = 0.0;
-        for line in ds.view::<cim_rs::cgmes3::views::ACLineSegment>() {
+        for line in ds.view::<cim_kit::cgmes3::views::ACLineSegment>() {
             sum += line.r().unwrap_or(0.0) + line.x().unwrap_or(0.0);
         }
         black_box(sum);
@@ -247,7 +247,7 @@ fn bench_corpus() {
     let parse = || {
         let mut ds = Dataset::new(SCHEMA);
         for (name, body) in &contents {
-            cim_rs::reader::read_into(
+            cim_kit::reader::read_into(
                 &mut ds,
                 body.as_slice(),
                 Some(name),
@@ -288,11 +288,11 @@ fn bench_corpus() {
             }
             let options = WriteOptions {
                 profiles,
-                header: cim_rs::writer::HeaderSource::Given(Box::new(header.clone())),
+                header: cim_kit::writer::HeaderSource::Given(Box::new(header.clone())),
                 ..Default::default()
             };
             let mut buf = Vec::new();
-            cim_rs::writer::write_objects(&ds, ds.objects_from(i), &mut buf, &options).unwrap();
+            cim_kit::writer::write_objects(&ds, ds.objects_from(i), &mut buf, &options).unwrap();
             total += buf.len();
         }
         black_box(total);
@@ -303,10 +303,10 @@ fn bench_corpus() {
     // what a SHACL engine or a triple store consumes.
     measure("rdf (n-triples)", bytes, ds.len(), || {
         let mut buf = Vec::new();
-        cim_rs::rdf::write(
+        cim_kit::rdf::write(
             &ds,
             &mut buf,
-            &cim_rs::rdf::RdfOptions::new(cim_rs::rdf::Syntax::NTriples),
+            &cim_kit::rdf::RdfOptions::new(cim_kit::rdf::Syntax::NTriples),
         )
         .unwrap();
         black_box(buf.len());
@@ -314,12 +314,12 @@ fn bench_corpus() {
     .report();
 
     measure("validate", bytes, ds.len(), || {
-        black_box(cim_rs::validate::validate(&ds));
+        black_box(cim_kit::validate::validate(&ds));
     })
     .report();
 
     measure("inverse index", bytes, ds.len(), || {
-        black_box(cim_rs::InverseIndex::build(&ds));
+        black_box(cim_kit::InverseIndex::build(&ds));
     })
     .report();
 
@@ -328,7 +328,7 @@ fn bench_corpus() {
     // the honest best case for the output, which is what an incremental exchange between
     // two nearly identical states looks like in practice.
     measure("diff (no change)", bytes, ds.len(), || {
-        let d = ds.difference_to(&ds, &cim_rs::diff::DiffOptions::default());
+        let d = ds.difference_to(&ds, &cim_kit::diff::DiffOptions::default());
         black_box(d.model.forward.len() + d.model.reverse.len());
     })
     .report();

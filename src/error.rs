@@ -50,6 +50,21 @@ pub enum Error {
     /// A zip archive could not be read.
     #[cfg(feature = "zip")]
     Zip(String),
+    /// The input exceeded [`ReadOptions::max_input_bytes`](crate::reader::ReadOptions::max_input_bytes).
+    ///
+    /// The budget covers one load call — every file and every decompressed archive entry
+    /// of it — so a small archive that inflates without bound stops here rather than at
+    /// the host's memory limit. Unlike a damaged file this is never downgraded to a
+    /// diagnostic by lenient reading: the model is incomplete, and a load that returned it
+    /// would look like a success. Discard the dataset.
+    InputTooLarge {
+        /// The budget in force, in bytes.
+        limit: u64,
+        /// Bytes accepted, across the whole load call, when the budget was exceeded.
+        read: u64,
+        /// The document being read: a file name or an archive entry.
+        source: Option<String>,
+    },
 }
 
 impl fmt::Display for Error {
@@ -81,8 +96,52 @@ impl fmt::Display for Error {
             ),
             #[cfg(feature = "zip")]
             Error::Zip(m) => write!(f, "zip archive error: {m}"),
+            Error::InputTooLarge {
+                limit,
+                read,
+                source,
+            } => {
+                write!(
+                    f,
+                    "input exceeds the {} input budget after reading {}",
+                    human_bytes(*limit),
+                    human_bytes(*read)
+                )?;
+                if let Some(source) = source {
+                    write!(f, " (while reading {source})")?;
+                }
+                write!(
+                    f,
+                    "; raise it with ReadOptions::with_max_input_bytes, or pass 0 for no limit"
+                )
+            }
         }
     }
+}
+
+/// A byte count the way a person reads one: `2 GiB`, `512 KiB`, `17 B`.
+///
+/// Exact multiples print as integers and everything else to one decimal, so a budget
+/// someone set reads back the way they wrote it.
+pub(crate) fn human_bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut unit = 0;
+    let mut value = n;
+    while unit + 1 < UNITS.len() && value >= 1024 && value.is_multiple_of(1024) {
+        value /= 1024;
+        unit += 1;
+    }
+    if unit > 0 || n < 1024 {
+        return format!("{value} {}", UNITS[unit]);
+    }
+    #[allow(clippy::cast_precision_loss)] // one decimal of a human-facing figure
+    let mut f = n as f64;
+    let mut unit = 0;
+    while unit + 1 < UNITS.len() && f >= 1024.0 {
+        f /= 1024.0;
+        unit += 1;
+    }
+    format!("{f:.1} {}", UNITS[unit])
 }
 
 impl std::error::Error for Error {
@@ -191,7 +250,8 @@ rules! {
     Deprecated => "CIM0012",
     /// The file header is missing or incomplete.
     MalformedHeader => "CIM0013",
-    /// A header declares a dependency that was not loaded.
+    /// A header declares a dependency that was not loaded; or a change set's base or
+    /// precondition is not satisfied, and it was not applied.
     UnsatisfiedDependency => "CIM0014",
     /// A structural problem in the document that did not prevent reading.
     Structure => "CIM0015",
@@ -444,6 +504,15 @@ impl fmt::Display for Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_counts_read_the_way_a_budget_was_written() {
+        assert_eq!(human_bytes(2 << 30), "2 GiB");
+        assert_eq!(human_bytes(512 << 10), "512 KiB");
+        assert_eq!(human_bytes(17), "17 B");
+        assert_eq!(human_bytes((1 << 20) + 1), "1.0 MiB");
+        assert_eq!(human_bytes(1536 << 20), "1536 MiB");
+    }
 
     #[test]
     fn rule_codes_are_unique() {

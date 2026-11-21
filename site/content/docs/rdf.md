@@ -22,21 +22,21 @@ ENTSO-E's CGMES 3.0 SHACL shapes constrain **3,137 properties by `sh:datatype`**
 ENTSO-E's own 2024 interoperability reporting names the missing piece exactly: *"There are
 no open libraries to natively enhance the data based on the profile definitions."*
 
-`cim-rs` already holds the only thing needed to close that — the profile, parsed.
+`cim-kit` already holds the only thing needed to close that — the profile, parsed.
 
 ## Exporting
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::rdf::{RdfOptions, Syntax};
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::rdf::{RdfOptions, Syntax};
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     let grid = Dataset::load_dir(SCHEMA, "MicroGrid-BE")?;
 
     // One profile's graph, as a SHACL engine wants it.
     let eq = SCHEMA.profile_by_keyword("EQ").expect("the EQ profile");
-    let turtle = cim_rs::rdf::to_string(
+    let turtle = cim_kit::rdf::to_string(
         &grid,
         &RdfOptions::new(Syntax::Turtle).profiles(eq.mask()),
     )?;
@@ -125,16 +125,16 @@ cim rdf model/ --profile EQ --profile OP --profile SC --out graphs/   # graphs/E
 From the library it is a mask, which is the same thing `write_profiles` takes:
 
 ```rust,no_run
-# use cim_rs::prelude::*;
-# use cim_rs::cgmes3::SCHEMA;
-# use cim_rs::rdf::{RdfOptions, Syntax};
-# fn main() -> cim_rs::Result<()> {
+# use cim_kit::prelude::*;
+# use cim_kit::cgmes3::SCHEMA;
+# use cim_kit::rdf::{RdfOptions, Syntax};
+# fn main() -> cim_kit::Result<()> {
 # let grid = Dataset::load(SCHEMA, ["EQ.xml"])?;
 let mask = ["EQ", "OP", "SC"]
     .iter()
     .filter_map(|k| SCHEMA.profile_by_keyword(k))
     .fold(0, |acc, p| acc | p.mask());
-let turtle = cim_rs::rdf::to_string(&grid, &RdfOptions::new(Syntax::Turtle).profiles(mask))?;
+let turtle = cim_kit::rdf::to_string(&grid, &RdfOptions::new(Syntax::Turtle).profiles(mask))?;
 # Ok(()) }
 ```
 

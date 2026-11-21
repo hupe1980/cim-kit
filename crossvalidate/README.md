@@ -5,7 +5,7 @@ compares our output against the input we parsed; `check_well_formed` and `check_
 judge it against grammars we implemented; even the SHACL run — which uses a real engine —
 is driven by shapes we selected, over a graph we produced.
 
-All of that can be true while `cim-rs` misunderstands CGMES in a way that is *internally
+All of that can be true while `cim-kit` misunderstands CGMES in a way that is *internally
 consistent*. A writer and a reader that share a misconception agree with each other
 perfectly, and a round trip is precisely the test that cannot see one.
 
@@ -22,12 +22,12 @@ Needs Docker and nothing else — no JDK, no Python environment.
 
 **`powsybl/`** — [PowSyBl](https://www.powsybl.org/) (Java, LF Energy) imports a CGMES model
 set into its own network object model. It is asked what it found in the *published* files
-and what it found in `cim-rs`'s re-export of them, and the two answers must be identical:
+and what it found in `cim-kit`'s re-export of them, and the two answers must be identical:
 the same count of every kind of equipment, the same bus counts from both topology views,
 and the same SHA-256 digest over every identifier in the network.
 
 The independence is real rather than nominal. PowSyBl reads CGMES by loading it into an
-RDF4J triple store and querying with SPARQL; `cim-rs` reads it with a purpose-built
+RDF4J triple store and querying with SPARQL; `cim-kit` reads it with a purpose-built
 streaming parser for the IEC 61970-552 subset. Two implementations that share a
 misconception is what a self-check cannot rule out — two that do not share an *approach* is
 about as independent as this gets.

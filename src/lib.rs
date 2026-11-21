@@ -1,6 +1,6 @@
 //! A Rust implementation of the IEC Common Information Model for power systems.
 //!
-//! `cim-rs` reads, navigates, validates and writes CIM grid models in both profile sets
+//! `cim-kit` reads, navigates, validates and writes CIM grid models in both profile sets
 //! European transmission system operators use: **CGMES 3.0**
 //! (IEC TS 61970-600-1/-2:2021) and **CGMES 2.4.15**.
 //!
@@ -38,15 +38,15 @@
     feature = "cgmes3",
     doc = r#"
 ```no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::views::ACLineSegment;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::views::ACLineSegment;
 
 # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 // Assemble a model from its profile files. A model set is a directory in practice, so
 // [`Dataset::load_dir`] is usually the call; [`Dataset::merge`] combines datasets built
 // separately, for assembling one in parallel.
 let ds = Dataset::load(
-    cim_rs::cgmes3::SCHEMA,
+    cim_kit::cgmes3::SCHEMA,
     ["model_EQ.xml", "model_SSH.xml", "model_TP.xml", "model_SV.xml"],
 )?;
 
@@ -77,7 +77,7 @@ for d in ds.validate().iter() {
 //! rather than a rewrite. Three facts about CGMES shape the I/O layer — attributes are
 //! declared far more widely than they are used, one file serves several profiles at once,
 //! and the form of a document is a property of the class within the profile. The
-//! [guide](https://hupe1980.github.io/cim-rs/docs/concepts/) explains each.
+//! [guide](https://hupe1980.github.io/cim-kit/docs/concepts/) explains each.
 //!
 //! # Changing a model, not resending it
 //!
@@ -137,13 +137,13 @@ for d in ds.validate().iter() {
 //!
 //! The `cli` feature builds `cim`, a tool over this same API: `cim info`, `validate`,
 //! `export`, `rdf`, `diff`, `apply` and `schema` over a model set given as files, archives
-//! or directories. `cargo install cim-rs --features cli`.
+//! or directories. `cargo install cim-kit --features cli`.
 //!
 //! # Further reading
 //!
 //! This page is orientation and the rest of these docs are the reference. The **guide** —
 //! CGMES background, one page per task, and the full rule catalogue — is at
-//! <https://hupe1980.github.io/cim-rs/>.
+//! <https://hupe1980.github.io/cim-kit/>.
 
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
@@ -209,7 +209,7 @@ mod site_doctests {
     page!(Landing, "../site/content/_index.md");
 }
 
-// Re-exported so a vintage reads as `cim_rs::cgmes3`. With no vintage feature enabled the
+// Re-exported so a vintage reads as `cim_kit::cgmes3`. With no vintage feature enabled the
 // module is empty and the glob imports nothing, which is the point of the feature.
 #[allow(unused_imports)]
 pub use generated::*;
@@ -235,7 +235,7 @@ pub use xml::IdentifierForm;
 /// The imports most programs need.
 ///
 /// `Result` is deliberately absent: importing an alias named `Result` would shadow
-/// `std::result::Result` in the caller's module. Use [`cim_rs::Result`](crate::Result)
+/// `std::result::Result` in the caller's module. Use [`cim_kit::Result`](crate::Result)
 /// explicitly where you want it.
 pub mod prelude {
     pub use crate::dataset::{Dataset, LinkPolicy, ObjectId};

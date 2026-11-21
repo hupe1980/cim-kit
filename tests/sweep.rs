@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use cim_rs::Severity;
-use cim_rs::cgmes3::{SCHEMA, views};
-use cim_rs::prelude::*;
+use cim_kit::Severity;
+use cim_kit::cgmes3::{SCHEMA, views};
+use cim_kit::prelude::*;
 
 /// Every directory in the corpus that directly contains instance files.
 fn model_dirs(root: &Path) -> Vec<PathBuf> {
@@ -241,7 +241,7 @@ fn corpus_validation_findings_are_exactly_the_known_ones() {
     );
     assert!(
         by_rule
-            .get(cim_rs::Rule::ConflictingValue.code())
+            .get(cim_kit::Rule::ConflictingValue.code())
             .copied()
             .unwrap_or(0)
             > 0,
@@ -260,7 +260,7 @@ fn corpus_validation_findings_are_exactly_the_known_ones() {
 /// therefore a script rather than a test: `cargo xtask shacl`.
 #[test]
 fn every_model_set_exports_as_valid_rdf() {
-    use cim_rs::rdf::{RdfOptions, Syntax};
+    use cim_kit::rdf::{RdfOptions, Syntax};
 
     let root = require_corpus!(common::cgmes3_models());
     let (mut models, mut triples) = (0usize, 0usize);
@@ -276,7 +276,7 @@ fn every_model_set_exports_as_valid_rdf() {
             .display()
             .to_string();
 
-        let nt = cim_rs::rdf::to_string(&ds, &RdfOptions::new(Syntax::NTriples)).unwrap();
+        let nt = cim_kit::rdf::to_string(&ds, &RdfOptions::new(Syntax::NTriples)).unwrap();
         match common::check_ntriples(&nt) {
             Ok(n) => triples += n,
             Err(e) => problems.push(format!("{rel}: {e}")),
@@ -284,9 +284,9 @@ fn every_model_set_exports_as_valid_rdf() {
         // Each profile's own graph too: that is the form a consumer validates against the
         // shapes for that profile, and it exercises the element-class rule as well.
         for (i, p) in SCHEMA.profiles.iter().enumerate() {
-            let mask = cim_rs::ProfileId(i as u16).mask();
+            let mask = cim_kit::ProfileId(i as u16).mask();
             let slice =
-                cim_rs::rdf::to_string(&ds, &RdfOptions::new(Syntax::NTriples).profiles(mask))
+                cim_kit::rdf::to_string(&ds, &RdfOptions::new(Syntax::NTriples).profiles(mask))
                     .unwrap();
             if let Err(e) = common::check_ntriples(&slice) {
                 problems.push(format!("{rel} [{}]: {e}", p.keyword));

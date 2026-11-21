@@ -36,7 +36,7 @@ jobs:
       - name: Tests without the standards corpus
         run: cargo test --workspace --all-features
       - name: Benchmarks compile and run on synthetic data
-        run: cargo bench -p cim-rs --features cgmes3
+        run: cargo bench -p cim-kit --features cgmes3
       # `build_model` needs no input at all, so it is the one example that can be *run*
       # without the standards corpus — and it exercises the whole write path: sparse
       # storage, profile provenance, validation, element-class selection, derived header.
@@ -84,14 +84,15 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p cim-rs ${{ matrix.features }} --all-targets
-      # `--all-targets` does not build doctests, so without this the matrix would cover
-      # every target except the documentation — whose examples name a vintage, and a vintage
-      # is a feature.
-      - run: cargo test -p cim-rs ${{ matrix.features }} --doc
+      - run: cargo clippy -p cim-kit ${{ matrix.features }} --all-targets
+      # The whole suite, doctests included, not only a build: `--all-targets` does not build
+      # doctests, and a build does not notice a test gated on one feature that needs a
+      # second — which is how a zip-only test once sat in a `cgmes3`-only file.
+      - run: cargo test -p cim-kit ${{ matrix.features }}
 
-  # Full conformance: fetch the published ENTSO-E artifacts, check the committed
-  # generated sources still match them, then run the corpus-backed tests.
+  # Full conformance: fetch the published ENTSO-E artifacts once, check the committed
+  # generated sources still match them, run the corpus-backed tests, and hand the RDF
+  # export to a SHACL engine that is not ours.
   conformance:
     name: conformance against published models
     runs-on: ubuntu-latest
@@ -99,6 +100,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       # libxml2 shares nothing with `quick-xml`, which is what makes it the parser that
       # proves the output. Installed rather than assumed: the runner image does not ship it.
       # `--version` so a packaging change fails here rather than inside a later script.
@@ -151,28 +155,10 @@ jobs:
             "$root/MicroGrid/MicroGid-BaseCase/MicroGrid-NL-MAS" "$model" > computed_DIFF.xml
           xmllint --noout computed_DIFF.xml
       - name: Throughput against the largest published model
-        run: cargo bench -p cim-rs --features cgmes3
-
-  # Interoperability: the RDF the crate emits must be loadable by an ordinary RDF
-  # toolchain and pass ENTSO-E's own SHACL shapes. Running SHACL is deliberately not this
-  # crate's job, so the proof is a real engine — `pyshacl` — rather than a Rust test.
-  shacl:
-    name: RDF output against ENTSO-E's SHACL shapes
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Cache downloaded standards artifacts
-        uses: actions/cache@v4
-        with:
-          path: concepts/references
-          key: specs-${{ hashFiles('xtask/src/specs.rs') }}
-      - name: Fetch standards artifacts
-        run: cargo xtask fetch-specs
+        run: cargo bench -p cim-kit --features cgmes3
+      # The RDF the crate emits must pass ENTSO-E's own SHACL shapes. Running SHACL is
+      # deliberately not this crate's job, so the proof is a real engine — `pyshacl` —
+      # rather than a Rust test.
       - name: Install a SHACL engine
         run: pip install pyshacl
       - name: Validate every profile of the published conformity models
@@ -198,7 +184,7 @@ jobs:
   # Every other job here checks this repository against itself — our census against our
   # parse, our grammar checkers against our output. A writer and a reader that share a
   # misconception agree perfectly, so none of it can rule one out. PowSyBl can: it imports
-  # CGMES through an RDF4J triple store and SPARQL, where cim-rs uses a purpose-built
+  # CGMES through an RDF4J triple store and SPARQL, where cim-kit uses a purpose-built
   # parser, and it must build the identical network from our re-export as from the
   # published originals — down to a digest over every identifier.
   crossvalidate:
@@ -241,30 +227,25 @@ jobs:
           archive=concepts/references/test-models/cas-2.0/MicroGrid/BaseCase_BC/CGMES_v2.4.15_MicroGridTestConfiguration_BC_Assembled_v2.zip
           cargo xtask crossvalidate "$archive" --vintage cgmes2
 
-  # Portability as a build rather than a claim — the kind of property one new dependency
-  # takes away silently. `wasm32-unknown-unknown` rather than `wasi` because it is the strict
-  # one: no filesystem, which is what a browser or edge runtime offers. The reader takes any
-  # `BufRead`, so a WASM caller feeds it bytes it already holds.
-  wasm:
-    name: wasm32 target builds
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build -p cim-rs --target wasm32-unknown-unknown --no-default-features --features cgmes3
-      - run: cargo build -p cim-rs --target wasm32-unknown-unknown --no-default-features --features cgmes2,zip
-
-  msrv:
-    name: minimum supported Rust version
+  # Portability and supply chain as builds rather than claims — the properties one new
+  # dependency takes away silently. `wasm32-unknown-unknown` rather than `wasi` because it is
+  # the strict one: no filesystem, which is what a browser or edge runtime offers; the
+  # reader takes any `BufRead`, so a WASM caller feeds it bytes it already holds.
+  portability:
+    name: wasm32, MSRV, licenses & advisories
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build -p cim-rs --all-features
+      - run: cargo build -p cim-kit --target wasm32-unknown-unknown --no-default-features --features cgmes3
+      - run: cargo build -p cim-kit --target wasm32-unknown-unknown --no-default-features --features cgmes2,zip
+      - name: Minimum supported Rust version
+        run: cargo +1.88.0 build -p cim-kit --all-features
+      - uses: EmbarkStudios/cargo-deny-action@v2
 
   fuzz:
     name: fuzz targets build
@@ -279,10 +260,3 @@ jobs:
       # tests/robustness.rs covers the same contract on stable in the main job.
       - run: cargo fuzz run read_cimxml -- -max_total_time=60
       - run: cargo fuzz run roundtrip -- -max_total_time=60
-
-  deny:
-    name: licenses & advisories
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2

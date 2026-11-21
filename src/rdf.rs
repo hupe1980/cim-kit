@@ -27,14 +27,14 @@
     feature = "cgmes3",
     doc = r#"
 ```no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::rdf::{RdfOptions, Syntax};
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::rdf::{RdfOptions, Syntax};
 
 # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 let ds = Dataset::load(SCHEMA, ["model_EQ.xml", "model_SSH.xml"])?;
 let out = std::fs::File::create("model.ttl")?;
-cim_rs::rdf::write(&ds, out, &RdfOptions::new(Syntax::Turtle))?;
+cim_kit::rdf::write(&ds, out, &RdfOptions::new(Syntax::Turtle))?;
 # Ok(())
 # }
 ```

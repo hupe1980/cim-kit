@@ -1,6 +1,6 @@
 +++
 title = "Conformance"
-description = "Which IEC standards cim-rs implements, which CGMES profiles it supports, and exactly what is verified against the published ENTSO-E conformity models on every build."
+description = "Which IEC standards cim-kit implements, which CGMES profiles it supports, and exactly what is verified against the published ENTSO-E conformity models on every build."
 weight = 80
 +++
 
@@ -76,17 +76,17 @@ input *we* parsed; the well-formedness and N-Triples checkers judge it against g
 implemented; even the SHACL run, which uses a real engine, is driven by shapes we selected
 over a graph we produced.
 
-All of it can be true while `cim-rs` misunderstands CGMES **consistently**. A writer and a
+All of it can be true while `cim-kit` misunderstands CGMES **consistently**. A writer and a
 reader that share a misconception agree with each other perfectly, and a round trip is
 exactly the test that cannot see one.
 
 `cargo xtask crossvalidate` runs implementations that do not share our assumptions, in
 pinned containers:
 
-- **PowSyBl** (Java, LF Energy) imports both the published files and a `cim-rs` re-export of
+- **PowSyBl** (Java, LF Energy) imports both the published files and a `cim-kit` re-export of
   them, and the two networks must be identical — the count of every identifiable type, both
   bus views, and a SHA-256 digest over every identifier. PowSyBl reads CGMES through an
-  RDF4J triple store and SPARQL; `cim-rs` uses a purpose-built streaming parser. Two
+  RDF4J triple store and SPARQL; `cim-kit` uses a purpose-built streaming parser. Two
   implementations sharing a misconception is what a self-check cannot rule out; two that do
   not share an *approach* is as independent as this gets.
 - **rdflib** (Python) parses the RDF export into a graph. The datatype histogram is the
@@ -119,7 +119,7 @@ are several:
   deletion — proves the never-panic guarantee on stable, alongside `cargo-fuzz` targets for
   longer runs on nightly.
 
-## Where cim-rs deviates deliberately
+## Where cim-kit deviates deliberately
 
 The published vocabularies deviate from the standards they implement — ENTSO-E says so in
 the RDF-Syntax User Guide §2.3: the schema *"exported for each of the profiles also

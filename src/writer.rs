@@ -251,6 +251,8 @@ pub fn write_difference<W: Write>(
     w.header_open(&header)?;
     w.header_body(&header)?;
     // 61970-552 lists what is being replaced before what replaces it.
+    // In the published order: what must hold, what goes, what comes.
+    w.statements("preconditions", &diff.preconditions)?;
     w.statements("reverseDifferences", &diff.reverse)?;
     w.statements("forwardDifferences", &diff.forward)?;
     w.header_close(&header)?;
@@ -527,7 +529,8 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    /// Write one `dm:forwardDifferences` / `dm:reverseDifferences` statement set.
+    /// Write one `dm:preconditions` / `dm:reverseDifferences` / `dm:forwardDifferences`
+    /// statement set.
     ///
     /// Statements about the same subject share one `rdf:Description`, and a statement group
     /// that named a class keeps it: a difference may reclassify an object, and the class

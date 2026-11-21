@@ -20,9 +20,9 @@
     feature = "cgmes3",
     doc = r#"
 ```no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::diff::DiffOptions;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::diff::DiffOptions;
 
 # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 let base = Dataset::load(SCHEMA, ["base_EQ.xml", "base_SSH.xml"])?;
@@ -30,7 +30,7 @@ let updated = Dataset::load(SCHEMA, ["updated_EQ.xml", "updated_SSH.xml"])?;
 
 let change = base.difference_to(&updated, &DiffOptions::default());
 let out = std::fs::File::create("change_DIFF.xml")?;
-cim_rs::writer::write_difference(SCHEMA, &change.model, out, &Default::default())?;
+cim_kit::writer::write_difference(SCHEMA, &change.model, out, &Default::default())?;
 # Ok(())
 # }
 ```
@@ -130,7 +130,8 @@ impl Dataset {
                 header: options
                     .header
                     .clone()
-                    .unwrap_or_else(|| derived_header(target)),
+                    .unwrap_or_else(|| derived_header(self, target)),
+                preconditions: Vec::new(),
                 reverse: Vec::new(),
                 forward: Vec::new(),
             },
@@ -481,38 +482,44 @@ fn inexpressible(schema: &Schema, mrid: &Mrid, attr: AttrId) -> Diagnostic {
     .with_attribute(def.name)
 }
 
-/// A minimal change-set header, taking what it can from the target's own headers.
+/// A minimal change-set header: the target's profiles, and the base as what it supersedes.
+///
+/// `md:Model.Supersedes` names the models being *replaced* — the base — which is what lets
+/// a receiver check that it is applying the change to the model it was computed against.
+/// Every change set ENTSO-E publishes does this; this function used to list the target's
+/// models instead, so each change set claimed to replace the state it produced.
 ///
 /// The identifier is derived rather than random: the same pair of models must produce the
 /// same change file every time, or a change set stops being comparable with the last one.
-/// `md:Model.Supersedes` names the models being replaced, which is what tells a consumer
-/// what this change applies to.
-fn derived_header(target: &Dataset) -> ModelHeader {
+/// It depends on both sides, because two bases changed into one target are two changes.
+fn derived_header(base: &Dataset, target: &Dataset) -> ModelHeader {
     let profiles: Vec<String> = target
         .headers()
         .iter()
         .flat_map(|h| h.profiles.iter().cloned())
         .collect();
-    let supersedes: Vec<Mrid> = target
-        .headers()
-        .iter()
-        .filter_map(|h| h.id.clone())
-        .collect();
+    let ids =
+        |ds: &Dataset| -> Vec<Mrid> { ds.headers().iter().filter_map(|h| h.id.clone()).collect() };
+    let supersedes = ids(base);
 
-    // What the change set replaces is what names it. A model loaded from files has header
-    // identifiers and they say it exactly; one built in memory has none, and would then
-    // give every change set the same identifier — so that case falls back to what the
-    // target actually contains, which costs a walk of the model but only where there is no
-    // cheaper answer.
-    let name: String = if supersedes.is_empty() {
-        target.content_id().canonical()
-    } else {
-        supersedes
-            .iter()
-            .map(Mrid::canonical)
-            .collect::<Vec<_>>()
-            .join(" ")
+    // A model loaded from files has header identifiers and they say what it is exactly; one
+    // built in memory has none, so that side falls back to what it actually contains,
+    // which costs a walk of the model but only where there is no cheaper answer.
+    let name_of = |ds: &Dataset, ids: Vec<Mrid>| -> String {
+        if ids.is_empty() {
+            ds.content_id().canonical()
+        } else {
+            ids.iter()
+                .map(Mrid::canonical)
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
     };
+    let name = format!(
+        "{} -> {}",
+        name_of(base, supersedes.clone()),
+        name_of(target, ids(target))
+    );
 
     let mut header = ModelHeader::new(ModelKind::Difference);
     header.id = Some(Mrid::new_v5(&Dataset::DERIVED_NS, name.as_bytes()));

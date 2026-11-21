@@ -11,12 +11,12 @@
   "author": { "@type": "Person", "name": {{ config.author | json_encode | safe }} },
   "isPartOf": {
     "@type": "TechArticle",
-    "name": "cim-rs documentation",
+    "name": "cim-kit documentation",
     "url": "{{ get_url(path='@/docs/_index.md') | safe }}"
   },
   "about": {
     "@type": "SoftwareSourceCode",
-    "name": "cim-rs",
+    "name": "cim-kit",
     "codeRepository": "{{ config.extra.repository }}",
     "programmingLanguage": "Rust"
   }

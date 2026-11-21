@@ -13,7 +13,7 @@ use crate::error::{Diagnostic, Report, Result, Rule};
 use crate::header::{DifferenceModel, ModelHeader, ModelKind, Statement, StatementValue};
 use crate::mrid::Mrid;
 use crate::object::Object;
-use crate::reader::{ReadOptions, Strictness, read_header, read_into};
+use crate::reader::{Budget, ReadOptions, Strictness, read_header, read_into_within};
 use crate::schema::{AttrKind, Primitive, ProfileId, Schema};
 use crate::value::Value;
 use crate::writer::{WriteOptions, write_profile};
@@ -54,11 +54,21 @@ impl Dataset {
     }
 
     /// Load files into an existing dataset.
+    ///
+    /// The files share one input budget ([`ReadOptions::max_input_bytes`]): a model set is
+    /// one load, however many files and archive entries it arrives as.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InputTooLarge`](crate::Error::InputTooLarge) under either strictness once
+    /// the budget is spent — the dataset then holds part of the model and must be
+    /// discarded. Under [`Strictness::Strict`], the first file that cannot be read.
     pub fn load_files<I, P>(&mut self, paths: I, options: &ReadOptions) -> Result<LoadReport>
     where
         I: IntoIterator<Item = P>,
         P: AsRef<Path>,
     {
+        let budget = Budget::new(options);
         let mut out = LoadReport::default();
         for path in paths {
             let path = path.as_ref();
@@ -69,13 +79,16 @@ impl Dataset {
             // name the file, while the other five were never looked at. Reading is
             // tolerant by default and this is the same rule one level up: record it, name
             // it, carry on. `Strictness::Strict` still refuses.
-            match self.load_file(path, options) {
+            match self.load_file_within(path, options, &budget) {
                 Ok(one) => {
                     out.report.extend(one.report);
                     out.files.extend(one.files);
                     out.objects_read += one.objects_read;
                 }
-                Err(e) if options.strictness == Strictness::Lenient => {
+                // Not the budget, though: a load that stopped there holds part of the model,
+                // and recording it as one more unreadable file would hand that part back
+                // as a success.
+                Err(e) if options.strictness == Strictness::Lenient && !budget.tripped() => {
                     out.failed.push(path.to_path_buf());
                     out.report.push(
                         Diagnostic::error(Rule::UnreadableFile, e.to_string()).with_source(
@@ -94,13 +107,22 @@ impl Dataset {
 
     /// Load one instance file, or every instance file inside a zip archive.
     pub fn load_file(&mut self, path: &Path, options: &ReadOptions) -> Result<LoadReport> {
+        self.load_file_within(path, options, &Budget::new(options))
+    }
+
+    fn load_file_within(
+        &mut self,
+        path: &Path,
+        options: &ReadOptions,
+        budget: &Budget,
+    ) -> Result<LoadReport> {
         if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
         {
             #[cfg(feature = "zip")]
             {
-                return self.load_zip(path, options);
+                return self.load_zip_within(path, options, budget);
             }
             #[cfg(not(feature = "zip"))]
             {
@@ -113,11 +135,12 @@ impl Dataset {
 
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         let file = File::open(path)?;
-        let outcome = read_into(
+        let outcome = read_into_within(
             self,
             BufReader::with_capacity(1 << 16, file),
             name.as_deref(),
             options,
+            budget,
         )?;
 
         let mut report = LoadReport {
@@ -167,8 +190,8 @@ impl Dataset {
     // An example has to name a vintage only when it names a schema; this one does not, so
     // it compiles under any feature set.
     /// ```no_run
-    /// # fn main() -> cim_rs::Result<()> {
-    /// let grid = cim_rs::Dataset::open("MicroGrid-BE")?;
+    /// # fn main() -> cim_kit::Result<()> {
+    /// let grid = cim_kit::Dataset::open("MicroGrid-BE")?;
     /// println!("{} objects", grid.len());
     /// # Ok(()) }
     /// ```
@@ -206,14 +229,28 @@ impl Dataset {
         Ok(out)
     }
 
-    /// Apply a difference model (IEC 61970-552): remove reverse statements, then assert
-    /// forward statements.
+    /// Apply a difference model (IEC 61970-552): check it applies to this model, remove
+    /// reverse statements, then assert forward statements.
     ///
-    /// Statements naming objects or properties the schema does not know are reported and
-    /// skipped rather than aborting the whole application.
+    /// A change set is a statement about one model state, so it is refused — the report
+    /// holds one `CIM0014` error and the dataset is left unchanged — when a model its
+    /// `md:Model.Supersedes` names is neither loaded here nor an earlier change set applied
+    /// here (compared as identifiers, so spelling does not matter), or when one of its
+    /// `dm:preconditions` does not hold. A dataset with no header identifiers, or a change
+    /// set naming no base, has nothing to compare and is not checked. A caller who knows
+    /// better clears `diff.header.supersedes` or `diff.preconditions`.
+    ///
+    /// Past that gate, statements naming objects or properties the schema does not know are
+    /// reported and skipped rather than aborting the whole application, and a retraction
+    /// that does not hold is a warning: published change sets reconcile files that
+    /// disagree, so it is evidence rather than grounds to refuse.
     pub fn apply_difference(&mut self, diff: &DifferenceModel) -> Report {
         let schema = self.schema();
         let mut report = Report::default();
+        if let Some(refusal) = self.refusal(diff) {
+            report.push(refusal);
+            return report;
+        }
         // Values a difference asserts belong to the profiles its own header declares,
         // exactly as if they had arrived in an instance file. Without that, an export
         // would fall back to the attribute's declaration and could file the change under
@@ -239,7 +276,59 @@ impl Dataset {
         for s in &diff.forward {
             self.apply_statement(s, true, profiles, &mut report);
         }
+        self.record_applied(diff.header.id.clone(), &diff.header.supersedes);
         report
+    }
+
+    /// Why `diff` must not be applied to this dataset, if it must not.
+    fn refusal(&self, diff: &DifferenceModel) -> Option<Diagnostic> {
+        let loaded: Vec<&Mrid> = self.model_ids().collect();
+        if !loaded.is_empty()
+            && let Some(missing) = diff
+                .header
+                .supersedes
+                .iter()
+                .find(|id| !loaded.contains(id))
+        {
+            let mut held: Vec<String> = loaded.iter().map(|m| m.canonical()).collect();
+            held.sort();
+            return Some(Diagnostic::error(
+                Rule::UnsatisfiedDependency,
+                format!(
+                    "change set not applied: it supersedes model {}, which is not loaded \
+                     (this dataset holds {}); it was computed against another model",
+                    missing.canonical(),
+                    held.join(", ")
+                ),
+            ));
+        }
+        for s in &diff.preconditions {
+            let mut scratch = Report::default();
+            let holds = self
+                .statement_value(s, &mut scratch)
+                .is_some_and(|(attr, value)| {
+                    self.find(&s.subject)
+                        .and_then(|id| self.get(id))
+                        .is_some_and(|o| o.values().any(|(a, v)| a == attr && *v == value))
+                });
+            if !holds {
+                return Some(
+                    Diagnostic::error(
+                        Rule::UnsatisfiedDependency,
+                        format!(
+                            "change set not applied: its precondition {} {} does not hold",
+                            s.predicate,
+                            match &s.value {
+                                StatementValue::Resource(r) => r.as_str(),
+                                StatementValue::Literal(t) => t.as_str(),
+                            }
+                        ),
+                    )
+                    .with_object(s.subject.clone()),
+                );
+            }
+        }
+        None
     }
 
     /// Apply class changes named by a difference's forward statements.
@@ -320,13 +409,13 @@ impl Dataset {
         }
     }
 
-    fn apply_statement(
-        &mut self,
+    /// The attribute and value a difference statement names, resolved against the schema
+    /// — one implementation for applying a statement and for checking a precondition.
+    fn statement_value(
+        &self,
         s: &Statement,
-        assert: bool,
-        profiles: crate::schema::ProfileMask,
         report: &mut Report,
-    ) {
+    ) -> Option<(crate::schema::AttrId, Value)> {
         let schema = self.schema();
         let Some(attr) = schema.find_attr(&s.predicate_ns, &s.predicate) else {
             report.push(
@@ -339,7 +428,7 @@ impl Dataset {
                 )
                 .with_object(s.subject.clone()),
             );
-            return;
+            return None;
         };
         let def = schema.attr(attr);
 
@@ -354,7 +443,7 @@ impl Dataset {
                             )
                             .with_attribute(def.name),
                         );
-                        return;
+                        return None;
                     };
                     match schema
                         .find_enum_value(&format!("{ns}#"), local)
@@ -371,7 +460,7 @@ impl Dataset {
                                 .with_attribute(def.name)
                                 .with_object(s.subject.clone()),
                             );
-                            return;
+                            return None;
                         }
                     }
                 }
@@ -391,11 +480,26 @@ impl Dataset {
                                 .with_attribute(def.name)
                                 .with_object(s.subject.clone()),
                         );
-                        return;
+                        return None;
                     }
                 }
             }
         };
+        Some((attr, value))
+    }
+
+    fn apply_statement(
+        &mut self,
+        s: &Statement,
+        assert: bool,
+        profiles: crate::schema::ProfileMask,
+        report: &mut Report,
+    ) {
+        let schema = self.schema();
+        let Some((attr, value)) = self.statement_value(s, report) else {
+            return;
+        };
+        let def = schema.attr(attr);
 
         // Asserting into an absent object creates it, which a forward difference may
         // legitimately do when it introduces a new object.
@@ -814,6 +918,15 @@ impl Dataset {
     /// CGMES model sets are routinely distributed as archives, sometimes with one
     /// instance file per archive and sometimes with a whole model set inside one.
     pub fn load_zip(&mut self, path: &Path, options: &ReadOptions) -> Result<LoadReport> {
+        self.load_zip_within(path, options, &Budget::new(options))
+    }
+
+    fn load_zip_within(
+        &mut self,
+        path: &Path,
+        options: &ReadOptions,
+        budget: &Budget,
+    ) -> Result<LoadReport> {
         use crate::error::Error;
 
         let file = File::open(path)?;
@@ -832,11 +945,14 @@ impl Dataset {
             let entry = archive
                 .by_name(&name)
                 .map_err(|e| Error::Zip(format!("{name}: {e}")))?;
-            let outcome = read_into(
+            // The entry's decompressed bytes, counted as the parser takes them: the
+            // archive's own size fields are the attacker's to write.
+            let outcome = read_into_within(
                 self,
                 BufReader::with_capacity(1 << 16, entry),
                 Some(&name),
                 options,
+                budget,
             )?;
             out.report.extend(outcome.report);
             out.objects_read += outcome.objects_read;

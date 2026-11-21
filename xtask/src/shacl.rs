@@ -1,6 +1,6 @@
 //! Validating the crate's RDF output against ENTSO-E's own SHACL shapes.
 //!
-//! This is the interoperability check the crate cannot make of itself. `cim-rs` writes the
+//! This is the interoperability check the crate cannot make of itself. `cim-kit` writes the
 //! model as ordinary RDF with every literal typed from the profile — the step the int:net
 //! IOP report calls out as missing ("there are no open libraries to natively enhance the
 //! data based on the profile definitions") — but running SHACL is deliberately **not** this

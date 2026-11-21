@@ -1,5 +1,5 @@
 +++
-title = "cim-rs — IEC CIM / CGMES grid models in Rust"
+title = "cim-kit — IEC CIM / CGMES grid models in Rust"
 description = "Read, navigate, validate and write IEC CIM / CGMES power-system models in Rust. CGMES 3.0 and 2.4.15, streaming CIM/XML, profile-aware validation, and RDF export with the datatypes CIM/XML omits."
 template = "index.html"
 +++
@@ -8,10 +8,10 @@ template = "index.html"
 <div class="wrap">
 
 ```rust
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::{SCHEMA, views::ACLineSegment};
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::{SCHEMA, views::ACLineSegment};
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     // A CGMES model is a *set* of profile files describing the same objects.
     let grid = Dataset::load_dir(SCHEMA, "MicroGrid-BE")?;
 
@@ -42,7 +42,7 @@ Python ([pycgmes][pycgmes], CIMpy) — and Rust is where the gap hurts: high-thr
 servers, edge grid controllers, WebAssembly browser tooling and safety-critical pipelines
 all want a fast, memory-safe, dependency-light CIM core.
 
-`cim-rs` is that core. One crate, one mandatory dependency, and the whole typed model
+`cim-kit` is that core. One crate, one mandatory dependency, and the whole typed model
 generated from the vocabularies ENTSO-E publishes. The other Rust entrant
 ([cimoxide][cimoxide]) takes the opposite design — a struct per class over a materialised
 quad store, with SHACL and SPARQL inside the library — which makes the comparison a useful
@@ -147,8 +147,8 @@ ENTSO-E's own shapes under `pyshacl`, in CI — see [Standard RDF](@/docs/rdf.md
 ## Install
 
 ```bash
-cargo add cim-rs                  # the library
-cargo install cim-rs --features cli   # the `cim` command line
+cargo add cim-kit                  # the library
+cargo install cim-kit --features cli   # the `cim` command line
 ```
 
 ```bash
@@ -162,7 +162,7 @@ cim apply    before/ --change change.xml --out after/   # and applying one
 <div class="cta-links">
 
 [Read the guide](@/docs/getting-started.md)
-[API reference](https://docs.rs/cim-rs)
+[API reference](https://docs.rs/cim-kit)
 
 </div>
 

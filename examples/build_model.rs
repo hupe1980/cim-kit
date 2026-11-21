@@ -18,16 +18,16 @@
 //! which is the same rule that makes published Steady State Hypothesis files write
 //! `<cim:Equipment>` for a breaker.
 
-use cim_rs::cgmes3::{SCHEMA, attributes as attrs, classes};
-use cim_rs::prelude::*;
-use cim_rs::schema::ClassId;
+use cim_kit::cgmes3::{SCHEMA, attributes as attrs, classes};
+use cim_kit::prelude::*;
+use cim_kit::schema::ClassId;
 
 /// Mint a stable identifier, so running this twice produces the same document.
 fn id(name: &str) -> Mrid {
     Mrid::new_v5(&Dataset::DERIVED_NS, name.as_bytes())
 }
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     let mut ds = Dataset::new(SCHEMA);
     let eq = SCHEMA.profile_by_keyword("EQ").expect("the EQ profile");
 
@@ -94,7 +94,7 @@ fn main() -> cim_rs::Result<()> {
     // Structural checks, against the profile rather than against a guess. Scoped to EQ:
     // an attribute the Steady State Hypothesis profile requires is not missing from a
     // model that is only claiming to be an Equipment file.
-    let report = ds.validate_with(&cim_rs::ValidateOptions::default().for_profiles(eq.mask()));
+    let report = ds.validate_with(&cim_kit::ValidateOptions::default().for_profiles(eq.mask()));
     eprintln!("{} object(s), {} finding(s)", ds.len(), report.len());
     for d in report.iter().take(5) {
         eprintln!("  {d}");
@@ -102,7 +102,7 @@ fn main() -> cim_rs::Result<()> {
     eprintln!("content id: {}", ds.content_id());
 
     // Typed views work on a model built this way exactly as on one that was read.
-    for line in ds.view::<cim_rs::cgmes3::views::ACLineSegment>() {
+    for line in ds.view::<cim_kit::cgmes3::views::ACLineSegment>() {
         let kv = line
             .base_voltage_in(&ds)
             .and_then(|bv| bv.nominal_voltage());
@@ -110,5 +110,5 @@ fn main() -> cim_rs::Result<()> {
     }
 
     // No header supplied, so a conforming one is derived — identifier included.
-    cim_rs::writer::write_profile(&ds, eq, std::io::stdout().lock(), &Default::default())
+    cim_kit::writer::write_profile(&ds, eq, std::io::stdout().lock(), &Default::default())
 }

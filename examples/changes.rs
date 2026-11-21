@@ -12,11 +12,11 @@
 //! The property worth having is checked here rather than asserted: applying the computed
 //! change set to the base reproduces the target, every value present and none left over.
 
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::diff::DiffOptions;
-use cim_rs::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::diff::DiffOptions;
+use cim_kit::prelude::*;
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [base_dir, target_dir, rest @ ..] = args.as_slice() else {
         eprintln!("usage: changes <base-dir> <target-dir> [PROFILE]");
@@ -67,7 +67,7 @@ fn main() -> cim_rs::Result<()> {
         );
     }
 
-    cim_rs::writer::write_difference(
+    cim_kit::writer::write_difference(
         SCHEMA,
         &change.model,
         std::io::BufWriter::new(std::io::stdout().lock()),

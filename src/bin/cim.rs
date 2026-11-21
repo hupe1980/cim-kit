@@ -1,7 +1,7 @@
 //! `cim` — a command line over the library, behind the `cli` feature.
 //!
 //! ```text
-//! cargo install cim-rs --features cli
+//! cargo install cim-kit --features cli
 //! cim info     MicroGrid-BE/
 //! cim validate MicroGrid-BE/ --rule CIM0007
 //! cim rdf      MicroGrid-BE/ --out graphs/
@@ -24,10 +24,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use cim_rs::VINTAGES;
-use cim_rs::prelude::*;
-use cim_rs::rdf::{RdfOptions, Syntax};
-use cim_rs::schema::{ProfileId, Schema};
+use cim_kit::VINTAGES;
+use cim_kit::prelude::*;
+use cim_kit::rdf::{RdfOptions, Syntax};
+use cim_kit::schema::{ProfileId, Schema};
 
 const USAGE: &str = "\
 cim — IEC CIM / CGMES grid models
@@ -56,6 +56,8 @@ options:
   --ntriples        write N-Triples rather than Turtle
   --merged          `rdf` writes one graph for the whole model, not one per profile
   --strict          fail on anything the schema does not define
+  --max-input SIZE  stop reading after SIZE bytes, archives counted decompressed
+                    (default 2GiB; e.g. 512MB, 8GiB, unlimited)
   --limit N         how many findings to list (default 20; 0 for all)
   -q, --quiet       less chatter
   -h, --help        this text
@@ -190,7 +192,7 @@ fn info(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     }
 
     writeln!(out, "\n== profile coverage ==")?;
-    for cov in cim_rs::validate::profile_coverage(&ds) {
+    for cov in cim_kit::validate::profile_coverage(&ds) {
         if cov.objects == 0 {
             continue;
         }
@@ -211,10 +213,10 @@ fn validate(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     let schema = args.schema()?;
     let (ds, report) = args.load(schema)?;
     let mut all = report;
-    all.extend(ds.validate_with(&cim_rs::ValidateOptions::thorough()));
+    all.extend(ds.validate_with(&cim_kit::ValidateOptions::thorough()));
 
     if let Some(code) = &args.rule {
-        let wanted = *cim_rs::Rule::ALL
+        let wanted = *cim_kit::Rule::ALL
             .iter()
             .find(|r| r.code().eq_ignore_ascii_case(code))
             .ok_or_else(|| format!("no such rule {code:?}; `cim validate` lists the codes"))?;
@@ -251,7 +253,7 @@ fn export(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
         let written = ds
             .save_all_profiles(&dir, &stem)
             .map_err(|e| format!("writing to {}: {e}", dir.display()))?;
-        saved = cim_rs::SaveReport {
+        saved = cim_kit::SaveReport {
             written,
             ..Default::default()
         };
@@ -298,7 +300,7 @@ fn rdf(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     // store, where the whole model in one graph is the point.
     // (label, mask) pairs: one graph each. Named profiles become a *single* graph, because
     // asking for three is asking for the file that carries all three.
-    let graphs: Vec<(String, cim_rs::ProfileMask)> = if args.merged {
+    let graphs: Vec<(String, cim_kit::ProfileMask)> = if args.merged {
         vec![("model".to_owned(), 0)]
     } else if !args.profile.is_empty() {
         vec![(args.profile_label(schema)?, args.profile_mask(schema)?)]
@@ -318,13 +320,13 @@ fn rdf(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
         // A profile the model carries no data for gets no file: a graph of nothing but the
         // loaded files' headers reads as an export and validates as one. `--merged` is
         // exempt — it asks for *the model*, and an empty model is a legitimate export.
-        if mask != 0 && !cim_rs::rdf::has_content(&ds, mask) {
+        if mask != 0 && !cim_kit::rdf::has_content(&ds, mask) {
             empty.push(name);
             continue;
         }
         let path = dir.join(format!("{name}.{extension}"));
         let file = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        cim_rs::rdf::write(
+        cim_kit::rdf::write(
             &ds,
             io::BufWriter::with_capacity(1 << 16, file),
             &RdfOptions::new(syntax).profiles(mask),
@@ -357,7 +359,7 @@ fn diff(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     let before = load_one(schema, base, args)?;
     let after = load_one(schema, target, args)?;
 
-    let mut options = cim_rs::DiffOptions::default();
+    let mut options = cim_kit::DiffOptions::default();
     if !args.profile.is_empty() {
         options = options.profiles(args.profile_mask(schema)?);
     }
@@ -376,7 +378,7 @@ fn diff(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
         Some(path) => {
             let file =
                 std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            cim_rs::writer::write_difference(
+            cim_kit::writer::write_difference(
                 schema,
                 &change.model,
                 io::BufWriter::new(file),
@@ -388,7 +390,7 @@ fn diff(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
         // No `--out`: the change set is the output, so it goes to stdout and the summary
         // above went to stderr, which is what makes `cim diff a b > change.xml` work.
         None => {
-            cim_rs::writer::write_difference(schema, &change.model, &mut *out, &Default::default())
+            cim_kit::writer::write_difference(schema, &change.model, &mut *out, &Default::default())
                 .map_err(|e| e.to_string())?
         }
     }
@@ -427,22 +429,36 @@ fn apply(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     }
     let (mut ds, report) = args.load(schema)?;
 
-    let mut applied = cim_rs::Report::default();
+    let mut applied = cim_kit::Report::default();
     for path in &args.change {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        let diff =
-            cim_rs::reader::read_difference(schema, std::io::BufReader::new(file), name.as_deref())
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .ok_or_else(|| {
-                    format!(
-                        "{} holds no dm:DifferenceModel; `cim diff` writes one",
-                        path.display()
-                    )
-                })?;
+        let diff = cim_kit::reader::read_difference(
+            schema,
+            std::io::BufReader::new(file),
+            name.as_deref(),
+            &args.read_options(schema)?,
+        )
+        .map_err(|e| format!("{}: {}", path.display(), load_error(e)))?
+        .ok_or_else(|| {
+            format!(
+                "{} holds no dm:DifferenceModel; `cim diff` writes one",
+                path.display()
+            )
+        })?;
         // In the order given: change sets are cumulative, and 552 makes a difference a
         // statement about one model state.
         applied.extend(ds.apply_difference(&diff));
+    }
+
+    // A refused change set left the model as it was, so writing it out would hand back the
+    // input under the name of a result.
+    let refused = applied
+        .iter()
+        .any(|d| d.rule == cim_kit::Rule::UnsatisfiedDependency);
+    if refused {
+        print_report(&mut io::stderr(), &applied, args.limit, "applying")?;
+        return Ok(ExitCode::from(1));
     }
 
     // Retracting everything an object said is as close to deleting it as the statement
@@ -464,7 +480,9 @@ fn apply(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
         }
     }
     print_report(&mut io::stderr(), &applied, args.limit, "applying")?;
-    Ok(exit_on_errors(&report))
+    let mut all = report;
+    all.extend(applied);
+    Ok(exit_on_errors(&all))
 }
 
 // ---------------------------------------------------------------------------
@@ -504,20 +522,103 @@ fn no_vintage() -> String {
     "this build has no CIM vintage compiled in; rebuild with --features cgmes3".to_owned()
 }
 
+/// A load error as the person at the terminal needs it.
+///
+/// The library's message for a spent budget names the library's remedy; here the remedy is
+/// a flag, and the most useful thing to print is the value to try next.
+fn load_error(e: cim_kit::Error) -> String {
+    match e {
+        cim_kit::Error::InputTooLarge {
+            limit,
+            read,
+            source,
+        } => {
+            let within = source
+                .map(|s| format!(" while reading {s}"))
+                .unwrap_or_default();
+            format!(
+                "input exceeds the {} input budget ({} read{within}); \
+                 rerun with --max-input {}, or --max-input unlimited",
+                flag_size(limit),
+                flag_size(read),
+                flag_size(limit.saturating_mul(4)),
+            )
+        }
+        other => other.to_string(),
+    }
+}
+
+const SIZE_UNITS: [(&str, u64); 9] = [
+    ("tib", 1 << 40),
+    ("gib", 1 << 30),
+    ("mib", 1 << 20),
+    ("kib", 1 << 10),
+    ("tb", 1_000_000_000_000),
+    ("gb", 1_000_000_000),
+    ("mb", 1_000_000),
+    ("kb", 1_000),
+    ("b", 1),
+];
+
+/// `--max-input`'s argument: an integer with an optional unit, or `unlimited`.
+///
+/// Integers only — `1536MiB` says exactly what `1.5GiB` would, and a size that rounds is a
+/// budget nobody chose.
+fn parse_size(text: &str) -> Result<u64, String> {
+    let t = text.trim().to_ascii_lowercase();
+    if t == "unlimited" {
+        return Ok(0);
+    }
+    let digits = t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (number, unit) = t.split_at(digits);
+    let scale = match unit.trim() {
+        "" => Some(1),
+        u => SIZE_UNITS
+            .iter()
+            .find(|(name, _)| *name == u)
+            .map(|(_, s)| *s),
+    };
+    number
+        .parse::<u64>()
+        .ok()
+        .zip(scale)
+        .and_then(|(n, s)| n.checked_mul(s))
+        .ok_or_else(|| {
+            format!(
+                "--max-input takes a size such as 512MB, 8GiB or 1048576 (units B, KB, MB, GB, \
+                 TB, KiB, MiB, GiB, TiB), or `unlimited`; not {text:?}"
+            )
+        })
+}
+
+/// A byte count in the form `--max-input` accepts, so it can be pasted back.
+fn flag_size(n: u64) -> String {
+    SIZE_UNITS[..4]
+        .iter()
+        .find(|(_, s)| n >= *s && n.is_multiple_of(*s))
+        .map_or_else(
+            || format!("{n}B"),
+            |(name, s)| {
+                let unit = format!("{}iB", name[..1].to_ascii_uppercase());
+                format!("{}{unit}", n / s)
+            },
+        )
+}
+
 fn load_one(schema: &'static Schema, input: &Path, args: &Args) -> Result<Dataset, String> {
-    let files = cim_rs::instance_files(input);
+    let files = cim_kit::instance_files(input);
     if files.is_empty() {
         return Err(format!("no CIM inputs under {}", input.display()));
     }
     let mut ds = Dataset::new(schema);
     ds.load_files(&files, &args.read_options(schema)?)
-        .map_err(|e| format!("{}: {e}", input.display()))?;
+        .map_err(|e| format!("{}: {}", input.display(), load_error(e)))?;
     Ok(ds)
 }
 
 fn print_report(
     out: &mut dyn Write,
-    report: &cim_rs::Report,
+    report: &cim_kit::Report,
     limit: usize,
     label: &str,
 ) -> Result<(), Fail> {
@@ -540,7 +641,7 @@ fn print_report(
     Ok(())
 }
 
-fn exit_on_errors(report: &cim_rs::Report) -> ExitCode {
+fn exit_on_errors(report: &cim_kit::Report) -> ExitCode {
     if report.has_errors() {
         ExitCode::FAILURE
     } else {
@@ -565,6 +666,7 @@ struct Args {
     help: bool,
     version: bool,
     limit: usize,
+    max_input: Option<u64>,
 }
 
 impl Args {
@@ -596,6 +698,9 @@ impl Args {
                     args.assume_profile = Some(value(&mut raw, "--assume-profile")?)
                 }
                 "--rule" => args.rule = Some(value(&mut raw, "--rule")?),
+                "--max-input" => {
+                    args.max_input = Some(parse_size(&value(&mut raw, "--max-input")?)?);
+                }
                 "--limit" => {
                     let v = value(&mut raw, "--limit")?;
                     args.limit = v
@@ -638,9 +743,9 @@ impl Args {
         let files: Vec<PathBuf> = self
             .inputs
             .iter()
-            .flat_map(cim_rs::instance_files)
+            .flat_map(cim_kit::instance_files)
             .collect();
-        if let Some(schema) = cim_rs::load::detect_vintage(&files) {
+        if let Some(schema) = cim_kit::load::detect_vintage(&files) {
             return Ok(schema);
         }
         VINTAGES.first().copied().ok_or_else(no_vintage)
@@ -653,7 +758,7 @@ impl Args {
     /// shapes constrain that file as a whole, so `--profile EQ --profile OP --profile SC`
     /// has to be expressible or the graph handed to a validator is not the file it
     /// validates.
-    fn profile_mask(&self, schema: &'static Schema) -> Result<cim_rs::ProfileMask, String> {
+    fn profile_mask(&self, schema: &'static Schema) -> Result<cim_kit::ProfileMask, String> {
         let mut mask = 0;
         for key in &self.profile {
             mask |= profile_by_keyword(schema, key)?.mask();
@@ -682,6 +787,9 @@ impl Args {
         if let Some(keyword) = &self.assume_profile {
             o.assume_profile = Some(profile_by_keyword(schema, keyword)?);
         }
+        if let Some(max) = self.max_input {
+            o.max_input_bytes = max;
+        }
         Ok(o)
     }
 
@@ -693,14 +801,14 @@ impl Args {
 
     /// Load every input into one dataset, which is what makes a multi-profile model set a
     /// model rather than a pile of documents.
-    fn load(&self, schema: &'static Schema) -> Result<(Dataset, cim_rs::Report), String> {
+    fn load(&self, schema: &'static Schema) -> Result<(Dataset, cim_kit::Report), String> {
         if self.inputs.is_empty() {
             return Err("no inputs given; `cim --help` shows the usage".to_owned());
         }
         let files: Vec<PathBuf> = self
             .inputs
             .iter()
-            .flat_map(cim_rs::instance_files)
+            .flat_map(cim_kit::instance_files)
             .collect();
         if files.is_empty() {
             return Err("no CIM/XML or zip inputs found".to_owned());
@@ -708,7 +816,7 @@ impl Args {
         let mut ds = Dataset::new(schema);
         let report = ds
             .load_files(&files, &self.read_options(schema)?)
-            .map_err(|e| e.to_string())?;
+            .map_err(load_error)?;
         Ok((ds, report.report))
     }
 }

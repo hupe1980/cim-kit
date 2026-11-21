@@ -9,18 +9,18 @@
 //! nowhere else to show up.
 #![no_main]
 
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let mut ds = Dataset::new(SCHEMA);
-    if cim_rs::reader::read_into(&mut ds, data, None, &ReadOptions::lenient()).is_err() {
+    if cim_kit::reader::read_into(&mut ds, data, None, &ReadOptions::lenient()).is_err() {
         return;
     }
 
     let mut buf = Vec::new();
-    if cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default()).is_err() {
+    if cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default()).is_err() {
         return;
     }
 
@@ -30,7 +30,7 @@ fuzz_target!(|data: &[u8]| {
     // Our own output must always be readable, and must produce the same object count.
     let mut back = Dataset::new(SCHEMA);
     let outcome =
-        cim_rs::reader::read_into(&mut back, buf.as_slice(), None, &ReadOptions::lenient())
+        cim_kit::reader::read_into(&mut back, buf.as_slice(), None, &ReadOptions::lenient())
             .expect("output of the writer must be readable");
     assert!(
         !outcome.report.has_errors(),
@@ -56,7 +56,7 @@ fn assert_well_formed(text: &str) {
     // and the writer would put it back out, producing a document every conforming parser
     // refuses at that byte.
     assert!(
-        cim_rs::xml::find_illegal(text).is_none(),
+        cim_kit::xml::find_illegal(text).is_none(),
         "output holds a character XML 1.0 cannot represent"
     );
 

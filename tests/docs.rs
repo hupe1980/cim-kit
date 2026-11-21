@@ -112,9 +112,9 @@ fn check(path: &Path) {
     );
 }
 
-/// Every Rust snippet names the library `cim_rs`, which is what it is called.
+/// Every Rust snippet names the library `cim_kit`, which is what it is called.
 ///
-/// The package is `cim-rs` and the library `cim_rs`; `cim` is a different crate on
+/// The package is `cim-kit` and the library `cim_kit`; `cim` is a different crate on
 /// crates.io. The README and the site pages are doctests, so they cannot get this wrong;
 /// anything else is checked by nothing but this.
 #[test]
@@ -126,7 +126,7 @@ fn documented_snippets_name_the_library_correctly() {
         for (n, line) in text.lines().enumerate() {
             assert!(
                 !line.contains("cim::"),
-                "{file}:{}: the library is `cim_rs`, not `cim`: {line}",
+                "{file}:{}: the library is `cim_kit`, not `cim`: {line}",
                 n + 1
             );
         }
@@ -173,7 +173,7 @@ fn the_rule_catalogue_lists_every_rule() {
         eprintln!("skipping: {} is not present", page.display());
         return;
     };
-    let missing: Vec<String> = cim_rs::Rule::ALL
+    let missing: Vec<String> = cim_kit::Rule::ALL
         .iter()
         .filter(|r| !text.contains(&format!("`{}`", r.code())))
         .map(|r| format!("{} ({r:?})", r.code()))

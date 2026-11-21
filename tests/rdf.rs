@@ -14,11 +14,11 @@
 
 mod common;
 
-use cim_rs::MridForm;
-use cim_rs::cgmes3::{SCHEMA, names::attributes as attrs, names::classes};
-use cim_rs::prelude::*;
-use cim_rs::rdf::{RdfOptions, Syntax};
-use cim_rs::schema::Primitive;
+use cim_kit::MridForm;
+use cim_kit::cgmes3::{SCHEMA, names::attributes as attrs, names::classes};
+use cim_kit::prelude::*;
+use cim_kit::rdf::{RdfOptions, Syntax};
+use cim_kit::schema::Primitive;
 
 const NS: &str = "http://iec.ch/TC57/CIM100#";
 const A: &str = "22222222-2222-4222-8222-222222222222";
@@ -49,7 +49,7 @@ fn model() -> Dataset {
 </rdf:RDF>"##
     );
     let mut ds = Dataset::new(SCHEMA);
-    let outcome = cim_rs::reader::read_into(
+    let outcome = cim_kit::reader::read_into(
         &mut ds,
         src.as_bytes(),
         Some("t.xml"),
@@ -61,7 +61,7 @@ fn model() -> Dataset {
 }
 
 fn render(ds: &Dataset, options: &RdfOptions) -> String {
-    cim_rs::rdf::to_string(ds, options).unwrap()
+    cim_kit::rdf::to_string(ds, options).unwrap()
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn the_schemas_xsd_mapping_matches_the_published_shapes() {
 
     // A unit-carrying CIM datatype serializes as its primitive, so it gets that type.
     let r = SCHEMA.find_attr(NS, "ACLineSegment.r").unwrap();
-    let cim_rs::schema::AttrKind::Datatype(dt) = SCHEMA.attr(r).kind else {
+    let cim_kit::schema::AttrKind::Datatype(dt) = SCHEMA.attr(r).kind else {
         panic!("ACLineSegment.r should be a CIM datatype");
     };
     assert_eq!(SCHEMA.datatype(dt).value, Primitive::Float);
@@ -222,7 +222,7 @@ fn compounds_become_typed_blank_nodes() {
 </rdf:RDF>"##
     );
     let mut ds = Dataset::new(SCHEMA);
-    cim_rs::reader::read_into(&mut ds, src.as_bytes(), None, &ReadOptions::lenient()).unwrap();
+    cim_kit::reader::read_into(&mut ds, src.as_bytes(), None, &ReadOptions::lenient()).unwrap();
 
     let nt = render(&ds, &RdfOptions::new(Syntax::NTriples));
     common::check_ntriples(&nt).unwrap_or_else(|e| panic!("{e}\n{nt}"));
@@ -263,7 +263,7 @@ fn an_identifier_that_is_no_uuid_becomes_a_blank_node_or_a_named_one() {
     common::check_ntriples(&nt).unwrap_or_else(|e| panic!("{e}\n{nt}"));
     // The label has to be the same on both sides, or the reference stops joining. It is
     // hex-encoded here because `BE-Line_7` is not a bare blank-node label.
-    let label = cim_rs::rdf::to_string(&ds, &RdfOptions::new(Syntax::NTriples))
+    let label = cim_kit::rdf::to_string(&ds, &RdfOptions::new(Syntax::NTriples))
         .unwrap()
         .split_whitespace()
         .find(|t| t.starts_with("_:"))
@@ -336,7 +336,7 @@ fn a_compact_uuid_keeps_its_global_name_in_rdf() {
 
     // …while the CIM/XML writer still reproduces the spelling the document used.
     let mut xml = Vec::new();
-    cim_rs::writer::write(&ds, &mut xml, &Default::default()).unwrap();
+    cim_kit::writer::write(&ds, &mut xml, &Default::default()).unwrap();
     let xml = String::from_utf8(xml).unwrap();
     assert!(
         xml.contains(r#"rdf:ID="_c1d5c14b8f8011e08e4d00247eb1f55e""#),
@@ -367,7 +367,7 @@ fn a_profile_graph_holds_only_what_that_profile_describes() {
 "##
     );
     let mut ds = Dataset::new(SCHEMA);
-    cim_rs::reader::read_into(&mut ds, src.as_bytes(), None, &ReadOptions::lenient()).unwrap();
+    cim_kit::reader::read_into(&mut ds, src.as_bytes(), None, &ReadOptions::lenient()).unwrap();
     // A second file, serving SSH, that only says the breaker is in service.
     let ssh = format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -386,7 +386,7 @@ fn a_profile_graph_holds_only_what_that_profile_describes() {
 </rdf:RDF>
 "##
     );
-    cim_rs::reader::read_into(&mut ds, ssh.as_bytes(), None, &ReadOptions::lenient()).unwrap();
+    cim_kit::reader::read_into(&mut ds, ssh.as_bytes(), None, &ReadOptions::lenient()).unwrap();
 
     let ssh_profile = SCHEMA.profile_by_keyword("SSH").unwrap();
     let nt = render(
@@ -459,7 +459,7 @@ fn a_profile_the_model_says_nothing_about_has_no_content() {
     for keyword in ["EQ", "SSH"] {
         let p = SCHEMA.profile_by_keyword(keyword).unwrap();
         assert!(
-            cim_rs::rdf::has_content(&ds, p.mask()),
+            cim_kit::rdf::has_content(&ds, p.mask()),
             "{keyword} carries data"
         );
     }
@@ -468,7 +468,7 @@ fn a_profile_the_model_says_nothing_about_has_no_content() {
     for keyword in ["DL", "GL", "DY", "SV", "TP"] {
         let p = SCHEMA.profile_by_keyword(keyword).unwrap();
         assert!(
-            !cim_rs::rdf::has_content(&ds, p.mask()),
+            !cim_kit::rdf::has_content(&ds, p.mask()),
             "{keyword} reported as carrying data"
         );
         // And the graph that would be written for it really is empty of model content:
@@ -480,8 +480,11 @@ fn a_profile_the_model_says_nothing_about_has_no_content() {
             "{keyword} graph is not empty:\n{graph}"
         );
     }
-    assert!(cim_rs::rdf::has_content(&ds, 0), "the whole model has data");
-    assert!(!cim_rs::rdf::has_content(&Dataset::new(SCHEMA), 0));
+    assert!(
+        cim_kit::rdf::has_content(&ds, 0),
+        "the whole model has data"
+    );
+    assert!(!cim_kit::rdf::has_content(&Dataset::new(SCHEMA), 0));
 }
 
 /// An Equipment file and a Steady State Hypothesis file describing one breaker.
@@ -517,7 +520,7 @@ fn two_file_model() -> Dataset {
     );
     let mut ds = Dataset::new(SCHEMA);
     for (src, name) in [(eq, "EQ.xml"), (ssh, "SSH.xml")] {
-        cim_rs::reader::read_into(&mut ds, src.as_bytes(), Some(name), &ReadOptions::lenient())
+        cim_kit::reader::read_into(&mut ds, src.as_bytes(), Some(name), &ReadOptions::lenient())
             .unwrap();
     }
     ds
@@ -538,7 +541,7 @@ fn the_documented_turtle_sample_is_real_output() {
         .unwrap();
     let eq = SCHEMA.profile_by_keyword("EQ").unwrap();
     let ttl =
-        cim_rs::rdf::to_string(&ds, &RdfOptions::new(Syntax::Turtle).profiles(eq.mask())).unwrap();
+        cim_kit::rdf::to_string(&ds, &RdfOptions::new(Syntax::Turtle).profiles(eq.mask())).unwrap();
 
     for line in [
         "<urn:uuid:17086487-56ba-4979-b8de-064025a6b4da>",

@@ -12,8 +12,8 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use cim_rs::cgmes2::{SCHEMA, views};
-use cim_rs::prelude::*;
+use cim_kit::cgmes2::{SCHEMA, views};
+use cim_kit::prelude::*;
 
 /// CGMES 2.4.15 conformity models ship as zip archives.
 fn cas2_archives(rel: &str) -> Option<Vec<PathBuf>> {
@@ -274,93 +274,145 @@ fn applying_a_difference_reclassifies_an_object() {
     );
 
     let tmp_root = std::env::temp_dir().join(format!("cim-cgmes2-diff-{}", std::process::id()));
+    let extract = |archive: &Path, into: &Path| -> Vec<PathBuf> {
+        std::fs::create_dir_all(into).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+        zip.extract(into).unwrap();
+        let mut all = Vec::new();
+        collect_xml(into, &mut all);
+        all.sort();
+        all
+    };
+    let id_of = |path: &Path| -> Option<Mrid> {
+        let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+        cim_kit::reader::read_header(SCHEMA, file, None).ok()??.id
+    };
+    let is_diff = |p: &Path| p.to_string_lossy().to_ascii_uppercase().contains("_DIFF");
+
+    // A Type 2 or Type 3 change set supersedes the *base case* Equipment and Topology
+    // models, which ship in a separate archive. Applying it to the difference archive's own
+    // files alone — which is what this test used to do — applied Equipment changes to a model
+    // with no Equipment in it: every retraction failed as a warning, every assertion made an
+    // object from nothing, and the test passed. The base check refused it on its first run.
+    let mut pool: Vec<(Mrid, PathBuf)> = Vec::new();
+    for (i, archive) in archives
+        .iter()
+        .filter(|p| p.to_string_lossy().contains("BaseCase_BC") && !is_difference_archive(p))
+        .enumerate()
+    {
+        for path in extract(archive, &tmp_root.join(format!("base-{i}"))) {
+            if let Some(id) = id_of(&path) {
+                pool.push((id, path));
+            }
+        }
+    }
+
     let mut total_reclassified = 0usize;
     let mut applied = 0usize;
 
     for (i, archive) in diff_archives.iter().enumerate() {
-        let tmp = tmp_root.join(i.to_string());
-        std::fs::create_dir_all(&tmp).unwrap();
-        let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
-        zip.extract(&tmp).unwrap();
-
-        let mut all: Vec<PathBuf> = Vec::new();
-        collect_xml(&tmp, &mut all);
-        all.sort();
-        let (diffs, base): (Vec<_>, Vec<_>) = all
-            .iter()
-            .cloned()
-            .partition(|p| p.to_string_lossy().to_ascii_uppercase().contains("_DIFF"));
-        if diffs.is_empty() || base.is_empty() {
+        let all = extract(archive, &tmp_root.join(i.to_string()));
+        let (diff_files, own): (Vec<_>, Vec<_>) = all.iter().cloned().partition(|p| is_diff(p));
+        let mut diffs = Vec::new();
+        for path in &diff_files {
+            let file = std::fs::File::open(path).unwrap();
+            if let Some(diff) = cim_kit::reader::read_difference(
+                SCHEMA,
+                std::io::BufReader::new(file),
+                None,
+                &cim_kit::ReadOptions::default(),
+            )
+            .unwrap()
+            {
+                diffs.push((path.clone(), diff));
+            }
+        }
+        if diffs.is_empty() || own.is_empty() {
             continue;
         }
 
-        // The base files of a difference configuration are not necessarily consistent
-        // with each other: a Type 4 archive pairs the *old* Equipment file with the
-        // *updated* Steady State Hypothesis file, and only applying the change set
-        // reconciles them. That inconsistency is reported, and is expected here.
-        let mut ds = Dataset::new(SCHEMA);
-        let load = ds.load_files(&base, &ReadOptions::lenient()).unwrap();
-        let pre_existing_conflicts = load.report.by_rule(cim_rs::Rule::DuplicateMrid).count();
+        // Change sets that supersede the same model are *variants* of one change, not a
+        // chain: round k applies the k-th variant of each, to a fresh copy of the base.
+        let mut groups: Vec<(Vec<Mrid>, Vec<usize>)> = Vec::new();
+        for (k, (_, d)) in diffs.iter().enumerate() {
+            match groups.iter_mut().find(|(s, _)| *s == d.header.supersedes) {
+                Some((_, members)) => members.push(k),
+                None => groups.push((d.header.supersedes.clone(), vec![k])),
+            }
+        }
+        let rounds = groups.iter().map(|(_, m)| m.len()).max().unwrap_or(0);
 
-        for path in &diffs {
-            let file = std::fs::File::open(path).unwrap();
-            let Some(diff) =
-                cim_rs::reader::read_difference(SCHEMA, std::io::BufReader::new(file), None)
-                    .unwrap()
-            else {
-                continue;
-            };
-
-            // Objects whose class the change set will replace, one entry each.
-            let mut pending: Vec<(Mrid, &'static str)> = Vec::new();
-            for st in &diff.forward {
-                let Some(q) = st.class.as_ref() else { continue };
-                let Some(target) = SCHEMA.find_class(&q.ns, &q.local) else {
-                    continue;
-                };
-                let Some(current) = ds.by_mrid(&st.subject).map(|o| o.class()) else {
-                    continue;
-                };
-                if current != target && !pending.iter().any(|(m, _)| *m == st.subject) {
-                    pending.push((st.subject.clone(), SCHEMA.class(current).name));
+        for round in 0..rounds {
+            let chosen: Vec<usize> = groups
+                .iter()
+                .filter_map(|(_, m)| m.get(round).copied())
+                .collect();
+            let own_ids: Vec<Mrid> = own.iter().filter_map(|p| id_of(p)).collect();
+            let mut base = own.clone();
+            for &k in &chosen {
+                for id in &diffs[k].1.header.supersedes {
+                    if !own_ids.contains(id)
+                        && let Some((_, path)) = pool.iter().find(|(pid, _)| pid == id)
+                        && !base.contains(path)
+                    {
+                        base.push(path.clone());
+                    }
                 }
             }
 
-            let report = ds.apply_difference(&diff);
-            assert!(
-                !report.has_errors(),
-                "{}: applying the difference failed:\n{report}",
-                path.display()
-            );
-            applied += 1;
+            // The base files of a difference configuration are not necessarily consistent
+            // with each other: a Type 4 archive pairs the *old* Equipment file with the
+            // *updated* Steady State Hypothesis file, and only applying the change set
+            // reconciles them. That inconsistency is reported, and is expected here.
+            let mut ds = Dataset::new(SCHEMA);
+            let load = ds.load_files(&base, &ReadOptions::lenient()).unwrap();
+            let pre_existing_conflicts = load.report.by_rule(cim_kit::Rule::DuplicateMrid).count();
 
-            for (mrid, old) in pending {
-                let now = SCHEMA.class(ds.by_mrid(&mrid).unwrap().class()).name;
-                assert_ne!(now, old, "{mrid} kept its old class {old}");
-                println!(
-                    "  {}: {mrid} {old} -> {now}",
-                    archive.file_name().unwrap().to_string_lossy()
+            for &k in &chosen {
+                let (path, diff) = &diffs[k];
+                // Objects whose class the change set will replace, one entry each.
+                let mut pending: Vec<(Mrid, &'static str)> = Vec::new();
+                for st in &diff.forward {
+                    let Some(q) = st.class.as_ref() else { continue };
+                    let Some(target) = SCHEMA.find_class(&q.ns, &q.local) else {
+                        continue;
+                    };
+                    let Some(current) = ds.by_mrid(&st.subject).map(|o| o.class()) else {
+                        continue;
+                    };
+                    if current != target && !pending.iter().any(|(m, _)| *m == st.subject) {
+                        pending.push((st.subject.clone(), SCHEMA.class(current).name));
+                    }
+                }
+
+                let report = ds.apply_difference(diff);
+                assert!(
+                    !report.has_errors(),
+                    "{}: applying the difference to its own base failed:\n{report}",
+                    path.display()
                 );
-                total_reclassified += 1;
-            }
-        }
+                applied += 1;
 
-        // Applying the change set must reconcile the archive: whatever inconsistency the
-        // unapplied base showed is gone once the model is brought up to date.
-        if pre_existing_conflicts > 0 {
-            let after = cim_rs::validate::validate_with(
-                &ds,
-                &cim_rs::validate::ValidateOptions::essential(),
-            );
-            assert!(
-                !after.has_errors(),
-                "{}: still inconsistent after applying the difference:\n{after}",
-                archive.display()
-            );
-            println!(
-                "  {}: {pre_existing_conflicts} conflict(s) before, none after",
-                archive.file_name().unwrap().to_string_lossy()
-            );
+                for (mrid, old) in pending {
+                    let now = SCHEMA.class(ds.by_mrid(&mrid).unwrap().class()).name;
+                    assert_ne!(now, old, "{mrid} kept its old class {old}");
+                    total_reclassified += 1;
+                }
+            }
+
+            // Applying the change set must reconcile the archive: whatever inconsistency the
+            // unapplied base showed is gone once the model is brought up to date.
+            if pre_existing_conflicts > 0 {
+                let after = cim_kit::validate::validate_with(
+                    &ds,
+                    &cim_kit::validate::ValidateOptions::essential(),
+                );
+                assert!(
+                    !after.has_errors(),
+                    "{}: still inconsistent after applying the difference:\n{after}",
+                    archive.display()
+                );
+            }
         }
     }
 
@@ -541,12 +593,12 @@ fn a_2_4_15_model_re_exports_as_the_files_it_came_from() {
 
 /// The RDF export is vintage-agnostic too, including the datatypes.
 ///
-/// Nothing in `cim_rs::rdf` names a class, a profile or a namespace: types come from the
+/// Nothing in `cim_kit::rdf` names a class, a profile or a namespace: types come from the
 /// schema, and CGMES 2.4.15 has its own header vocabulary in its own `cim16` namespace.
 /// If any of that had leaked into the writer, this is where it would show.
 #[test]
 fn the_rdf_export_works_on_the_older_vintage_as_well() {
-    use cim_rs::rdf::{RdfOptions, Syntax};
+    use cim_kit::rdf::{RdfOptions, Syntax};
 
     let archives = require_corpus!(cas2_archives("MicroGrid"));
     let mut ds = Dataset::new(SCHEMA);
@@ -554,7 +606,7 @@ fn the_rdf_export_works_on_the_older_vintage_as_well() {
         .unwrap();
     assert!(!ds.is_empty(), "archive held no objects");
 
-    let nt = cim_rs::rdf::to_string(&ds, &RdfOptions::new(Syntax::NTriples)).unwrap();
+    let nt = cim_kit::rdf::to_string(&ds, &RdfOptions::new(Syntax::NTriples)).unwrap();
     let triples = common::check_ntriples(&nt).unwrap_or_else(|e| panic!("{e}"));
     assert!(triples > 100, "only {triples} triples");
 
@@ -573,7 +625,7 @@ fn the_rdf_export_works_on_the_older_vintage_as_well() {
     );
 
     // And Turtle describes the same graph.
-    let ttl = cim_rs::rdf::to_string(&ds, &RdfOptions::new(Syntax::Turtle)).unwrap();
+    let ttl = cim_kit::rdf::to_string(&ds, &RdfOptions::new(Syntax::Turtle)).unwrap();
     let subjects = ttl
         .lines()
         .filter(|l| l.starts_with('<') || l.starts_with("_:"))
@@ -591,7 +643,7 @@ fn the_rdf_export_works_on_the_older_vintage_as_well() {
 /// `sh:targetNode`, and not joinable with the same object exported from another file.
 #[test]
 fn a_published_boundary_files_compact_identifiers_are_named_in_rdf() {
-    use cim_rs::rdf::{RdfOptions, Syntax};
+    use cim_kit::rdf::{RdfOptions, Syntax};
 
     let archives = require_corpus!(cas2_archives("FullGrid"));
     let boundary = archives
@@ -604,7 +656,7 @@ fn a_published_boundary_files_compact_identifiers_are_named_in_rdf() {
 
     let compact = ds
         .iter()
-        .filter(|(_, o)| o.mrid().form() == cim_rs::MridForm::Compact)
+        .filter(|(_, o)| o.mrid().form() == cim_kit::MridForm::Compact)
         .count();
     assert!(
         compact > 0,
@@ -614,11 +666,11 @@ fn a_published_boundary_files_compact_identifiers_are_named_in_rdf() {
     // Every one of them is a UUID, so every one of them gets a global name. The archive
     // also carries genuinely opaque identifiers — `…923e_X`, a suffixed node name — and
     // those stay blank nodes, which is the correct answer for something that is not a UUID.
-    let nt = cim_rs::rdf::to_string(&ds, &RdfOptions::new(Syntax::NTriples)).unwrap();
+    let nt = cim_kit::rdf::to_string(&ds, &RdfOptions::new(Syntax::NTriples)).unwrap();
     common::check_ntriples(&nt).unwrap_or_else(|e| panic!("{e}"));
     for (_, o) in ds.iter() {
         let m = o.mrid();
-        if m.form() == cim_rs::MridForm::Opaque {
+        if m.form() == cim_kit::MridForm::Opaque {
             continue;
         }
         assert!(
@@ -654,7 +706,7 @@ fn the_two_vintages_are_independent() {
     // Identifiers are per-vintage; mixing them would be a silent correctness disaster.
     #[cfg(feature = "cgmes3")]
     {
-        let cim3 = cim_rs::cgmes3::SCHEMA;
+        let cim3 = cim_kit::cgmes3::SCHEMA;
         assert_ne!(cim3.vintage, SCHEMA.vintage);
         // The CIM100 namespace is not part of the 2.4.15 schema, and vice versa.
         assert!(SCHEMA.ns_id("http://iec.ch/TC57/CIM100#").is_none());

@@ -203,7 +203,7 @@ impl Mrid {
     /// so this is invisible on conforming
     /// input and exists for the input that is not. `Mrid` keeps a non-conforming
     /// identifier verbatim on purpose — see [`MridForm`] and the
-    /// [concepts guide](https://hupe1980.github.io/cim-rs/docs/concepts/) —
+    /// [concepts guide](https://hupe1980.github.io/cim-kit/docs/concepts/) —
     /// and an identifier a producer chose freely need be neither an `NCName` nor an IRI.
     /// The writer asks this rather than assuming `rdf:ID` fits, because
     /// `rdf:ID="_http://host/EQ.xml#Sub1"` is well-formed XML and invalid RDF/XML, which
@@ -262,7 +262,7 @@ impl Mrid {
     /// collide, and no random source or extra dependency is involved.
     ///
     /// ```
-    /// # use cim_rs::Mrid;
+    /// # use cim_kit::Mrid;
     /// let ns = Mrid::parse("6ba7b810-9dad-11d1-80b4-00c04fd430c8"); // RFC 4122 DNS namespace
     /// let a = Mrid::new_v5(&ns, b"MicroGrid/EQ");
     /// assert_eq!(a, Mrid::new_v5(&ns, b"MicroGrid/EQ"));

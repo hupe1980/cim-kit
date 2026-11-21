@@ -120,8 +120,8 @@ impl Dataset {
         feature = "cgmes3",
         doc = r#"
 ```
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::{SCHEMA, views::ACLineSegment};
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::{SCHEMA, views::ACLineSegment};
 
 let dataset = Dataset::new(SCHEMA);
 for line in dataset.view::<ACLineSegment>() {

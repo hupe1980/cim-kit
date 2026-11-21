@@ -1,4 +1,4 @@
-//! Repository automation for cim-rs.
+//! Repository automation for cim-kit.
 //!
 //! This crate is never published. It is the whole of the repository's tooling: fetching
 //! the standards artifacts, turning the RDFS vocabularies under `concepts/references/`
@@ -118,6 +118,15 @@ fn load(vintage: &'static vintage::Vintage) -> Result<ir::Schema> {
 fn codegen(check: bool) -> Result<()> {
     let out_dir = root().join("src/generated");
     let schemas: Vec<ir::Schema> = vintage::VINTAGES.iter().map(load).collect::<Result<_>>()?;
+    // Before anything is emitted: the writers' recursion into compounds is bounded only by
+    // the vocabulary, so a vintage that makes it unbounded is refused here.
+    for schema in &schemas {
+        println!(
+            "==> {:<10} compound depth {}",
+            schema.vintage,
+            schema.compound_depth()?
+        );
+    }
     emit::emit(&schemas, &out_dir, check)
 }
 
@@ -145,6 +154,7 @@ fn inspect() -> Result<()> {
         for (ns, prefix) in &schema.namespaces {
             println!("    {prefix:<8} {ns}");
         }
+        println!("  compound depth: {}", schema.compound_depth()?);
         let concrete = schema.classes.values().filter(|c| c.concrete).count();
         let attrs: usize = schema.classes.values().map(|c| c.attributes.len()).sum();
         println!(

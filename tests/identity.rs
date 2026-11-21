@@ -23,11 +23,11 @@
 
 mod common;
 
-use cim_rs::cgmes3::{SCHEMA, classes};
-use cim_rs::prelude::*;
-use cim_rs::writer::{IdStyle, id_style_for};
+use cim_kit::cgmes3::{SCHEMA, classes};
+use cim_kit::prelude::*;
+use cim_kit::writer::{IdStyle, id_style_for};
 
-fn profile(keyword: &str) -> cim_rs::ProfileId {
+fn profile(keyword: &str) -> cim_kit::ProfileId {
     SCHEMA
         .profile_by_keyword(keyword)
         .unwrap_or_else(|| panic!("no {keyword} profile"))
@@ -230,7 +230,7 @@ fn re_export_reproduces_the_text_of_every_value() {
 /// the same object, referred to both ways, splits in two.
 #[test]
 fn a_reference_written_as_an_absolute_iri_resolves_to_the_object_it_names() {
-    use cim_rs::reader::read_into;
+    use cim_kit::reader::read_into;
 
     const LINE: &str = "33333333-3333-4333-8333-333333333333";
     let doc = format!(
@@ -272,7 +272,7 @@ fn a_reference_written_as_an_absolute_iri_resolves_to_the_object_it_names() {
     ] {
         let o = ds.by_mrid(&Mrid::parse(t)).expect("terminal");
         assert_eq!(
-            o.get(cim_rs::cgmes3::attributes::terminal::ConductingEquipment)
+            o.get(cim_kit::cgmes3::attributes::terminal::ConductingEquipment)
                 .and_then(|v| v.as_reference()),
             Some(&line),
             "{t}"

@@ -1,12 +1,12 @@
-# cim-rs
+# cim-kit
 
 **A Rust implementation of the IEC Common Information Model for power systems.**
 
-[![CI](https://github.com/hupe1980/cim-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/hupe1980/cim-rs/actions/workflows/ci.yml)
-[![Docs](https://img.shields.io/badge/docs-hupe1980.github.io%2Fcim--rs-b8410f)](https://hupe1980.github.io/cim-rs/)
+[![CI](https://github.com/hupe1980/cim-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/hupe1980/cim-kit/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/docs-hupe1980.github.io%2Fcim--kit-b8410f)](https://hupe1980.github.io/cim-kit/)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#-licensing-and-attribution)
 
-`cim-rs` reads, navigates, validates and writes CIM grid models in both profile sets
+`cim-kit` reads, navigates, validates and writes CIM grid models in both profile sets
 European transmission system operators use: **CGMES 3.0** (IEC TS 61970-600-1/-2:2021) and
 **CGMES 2.4.15**.
 
@@ -20,12 +20,12 @@ CGMES dataset can be handed to a triple store or validated against ENTSO-E's own
 shapes — which CIM/XML itself cannot be — and it **computes** the `dm:DifferenceModel`
 between two model states, not only reads and applies one.
 
-📖 **[Documentation](https://hupe1980.github.io/cim-rs/)** ·
-🦀 **[API reference](https://docs.rs/cim-rs)**
+📖 **[Documentation](https://hupe1980.github.io/cim-kit/)** ·
+🦀 **[API reference](https://docs.rs/cim-kit)**
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::{SCHEMA, views::ACLineSegment};
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::{SCHEMA, views::ACLineSegment};
 
 // A CGMES model is a *set* of profile files describing the same objects.
 // `Dataset::open` detects the vintage from the files; name SCHEMA to fix it.
@@ -39,18 +39,19 @@ for line in grid.view::<ACLineSegment>() {
 // Structural checks, against the profile rather than against a guess.
 let report = grid.validate();
 println!("{} findings", report.len());
-# Ok::<(), cim_rs::Error>(())
+# Ok::<(), cim_kit::Error>(())
 ```
 
 ## 📦 Install
 
 ```bash
-cargo add cim-rs                       # the library
-cargo install cim-rs --features cli    # the `cim` command line
+cargo add cim-kit                       # the library
+cargo install cim-kit --features cli    # the `cim` command line
 ```
 
-The package is `cim-rs`; the library it provides is `cim_rs`. (`cim` on crates.io has been
-taken since 2022 by an unrelated tool.)
+The package is `cim-kit`; the library it provides is `cim_kit`. (`cim` on crates.io has been
+taken since 2022 by an unrelated tool.) Up to 0.3 it was published as `cim-rs`; from 0.4 it
+is `cim-kit`, and the only change for a caller is the name in `Cargo.toml` and in `use`.
 
 | Feature | Effect |
 |---|---|
@@ -93,7 +94,7 @@ dependency-light CIM core.
 ## ✅ What makes it correct
 
 CGMES has a handful of properties that a plausible-looking implementation gets wrong.
-`cim-rs` is built around all of them, and each is enforced by a test against the published
+`cim-kit` is built around all of them, and each is enforced by a test against the published
 conformity models.
 
 * **A model is a set of files, not a file.** The same `SynchronousMachine` gets its ratings
@@ -135,10 +136,15 @@ conformity models.
 * **Tolerance costs a report.** Lenient reading is the default because published models
   deviate, and everything the reader tolerates it also has to *say* — so the report is
   bounded, and says where it stopped.
+* **Hostile input is bounded, not obeyed.** A load accepts 2 GiB by default — archives
+  counted *decompressed*, one budget for the whole model set — so a small zip that inflates
+  without limit is an error naming the budget, not an out-of-memory kill; `--max-input`
+  raises it. Entities are never expanded and never fetched: a `DOCTYPE` declares nothing
+  this reader honours, and each reference it keeps as text it reports.
 * **Output has to satisfy someone else's parser.** Every document is checked against the XML
   and XML Namespaces recommendations, and every RDF export against the N-Triples grammar,
   across the whole published corpus. And by someone else's *implementation*: **PowSyBl**
-  builds the identical network from a `cim-rs` re-export as from the published originals —
+  builds the identical network from a `cim-kit` re-export as from the published originals —
   same counts, same buses, same digest over every identifier — and **rdflib** parses the
   RDF export as a graph. Both run in CI. A writer and a reader that share a misconception
   agree with each other perfectly; this is what rules that out.
@@ -162,15 +168,15 @@ own interoperability reporting names the missing piece: *"there are no open libr
 natively enhance the data based on the profile definitions."*
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::rdf::{RdfOptions, Syntax};
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::rdf::{RdfOptions, Syntax};
 
 # let grid = Dataset::load(SCHEMA, ["EQ.xml"])?;
 // One profile's graph, as a SHACL engine wants it.
 let eq = SCHEMA.profile_by_keyword("EQ").unwrap();
-let turtle = cim_rs::rdf::to_string(&grid, &RdfOptions::new(Syntax::Turtle).profiles(eq.mask()))?;
-# Ok::<(), cim_rs::Error>(())
+let turtle = cim_kit::rdf::to_string(&grid, &RdfOptions::new(Syntax::Turtle).profiles(eq.mask()))?;
+# Ok::<(), cim_kit::Error>(())
 ```
 
 ```turtle
@@ -193,31 +199,34 @@ every profile that carries data, in every published CGMES 3.0 conformity model, 
 ## 🔄 Difference models
 
 IEC 61970-552's incremental exchange: the statements to retract, then the statements to
-assert. `cim-rs` reads one, applies one, writes one — and **computes** one, which is the
+assert. `cim-kit` reads one, applies one, writes one — and **computes** one, which is the
 operation an EMS performs every time it publishes an update.
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::diff::DiffOptions;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::diff::DiffOptions;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let base = Dataset::load_dir(SCHEMA, "before")?;
 let updated = Dataset::load_dir(SCHEMA, "after")?;
 
 let change = base.difference_to(&updated, &DiffOptions::default());
-cim_rs::writer::write_difference(SCHEMA, &change.model, std::io::stdout(), &Default::default())?;
+cim_kit::writer::write_difference(SCHEMA, &change.model, std::io::stdout(), &Default::default())?;
 # Ok(()) }
 ```
 
 Applying a computed change set to its base reproduces the target exactly — every value
 present, none left over, class changes included. That is a test against the published
-conformity models rather than a claim. [More][diff]
+conformity models rather than a claim. And a change set applies **only** to its base: one
+whose `md:Model.Supersedes` names a model that is not loaded, or whose `dm:preconditions` do
+not hold, is refused before anything changes — `cim apply` exits 1 and writes nothing.
+[More][diff]
 
 ## 🏗️ Design
 
 ```text
-cim_rs
+cim_kit
 ├── generated from the official RDFS vocabularies, one module per vintage
 │   ├── schema tables      classes, attributes, enums, datatypes, profiles
 │   ├── typed views        zero-cost accessors per class
@@ -262,7 +271,7 @@ Apple M-series. Documents are read from memory, so the numbers measure parsing.
 | Diff against another model state | **0.08 s** (2.3M objects/s) |
 | Inverse index | **0.04 s** |
 
-Reproduce with `cargo bench -p cim-rs`; the benchmark also measures a synthetic model, so it
+Reproduce with `cargo bench -p cim-kit`; the benchmark also measures a synthetic model, so it
 runs without the standards corpus. Absolute figures move by 20% or more with machine load,
 so treat the ratios between rows as the stable part. [More][perf]
 
@@ -323,9 +332,9 @@ here, and nothing in the build or test pipeline depends on them.
 The ENTSO-E conformity test models are licensed **CC BY-SA 4.0** and owned by ENTSO-E. They
 are used as a local test corpus only and are never redistributed with this crate.
 
-[cli]: https://hupe1980.github.io/cim-rs/docs/cli/
-[rdf]: https://hupe1980.github.io/cim-rs/docs/rdf/
-[diff]: https://hupe1980.github.io/cim-rs/docs/difference-models/
-[concepts]: https://hupe1980.github.io/cim-rs/docs/concepts/
-[perf]: https://hupe1980.github.io/cim-rs/docs/performance/
-[conformance]: https://hupe1980.github.io/cim-rs/docs/conformance/
+[cli]: https://hupe1980.github.io/cim-kit/docs/cli/
+[rdf]: https://hupe1980.github.io/cim-kit/docs/rdf/
+[diff]: https://hupe1980.github.io/cim-kit/docs/difference-models/
+[concepts]: https://hupe1980.github.io/cim-kit/docs/concepts/
+[perf]: https://hupe1980.github.io/cim-kit/docs/performance/
+[conformance]: https://hupe1980.github.io/cim-kit/docs/conformance/

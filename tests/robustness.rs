@@ -10,9 +10,9 @@
 
 mod common;
 
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::prelude::*;
-use cim_rs::reader::read_into;
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
+use cim_kit::reader::read_into;
 
 const VALID: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 <rdf:RDF xmlns:cim="http://iec.ch/TC57/CIM100#" xmlns:eu="http://iec.ch/TC57/CIM100-European#"
@@ -61,10 +61,10 @@ fn exercise(bytes: &[u8]) -> usize {
         succeeded += 1;
 
         // Everything the API promises about a successfully read dataset must hold.
-        let _ = cim_rs::validate::validate(&ds);
+        let _ = cim_kit::validate::validate(&ds);
         let _ = ds.dangling_references();
-        let _ = cim_rs::InverseIndex::build(&ds);
-        let _ = cim_rs::validate::profile_coverage(&ds);
+        let _ = cim_kit::InverseIndex::build(&ds);
+        let _ = cim_kit::validate::profile_coverage(&ds);
         for (id, o) in ds.iter() {
             assert!(ds.get(id).is_some());
             assert!(
@@ -86,7 +86,7 @@ fn exercise(bytes: &[u8]) -> usize {
 
         // Whatever was read must be writable, and our own output must be readable.
         let mut buf = Vec::new();
-        if cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default()).is_ok() {
+        if cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default()).is_ok() {
             // Re-reading with *our* reader is the weaker half of this, and on its own it
             // is the blind spot the well-formedness gate had: a tolerant reader accepting
             // its own output says nothing about anyone else's parser. This campaign is
@@ -293,7 +293,7 @@ fn invalid_utf8_is_an_error_not_a_panic() {
 // ---------------------------------------------------------------------------
 
 /// Read `doc` leniently and hand back the model and what the reader had to say.
-fn read_lenient(doc: &str, options: &ReadOptions) -> (Dataset, cim_rs::Report) {
+fn read_lenient(doc: &str, options: &ReadOptions) -> (Dataset, cim_kit::Report) {
     let mut ds = Dataset::new(SCHEMA);
     let outcome = read_into(&mut ds, doc.as_bytes(), Some("probe.xml"), options).expect("read");
     (ds, outcome.report)
@@ -329,20 +329,20 @@ fn markup_nested_inside_a_value_does_not_become_the_value() {
         .expect("the line");
 
     assert_eq!(
-        o.get(cim_rs::cgmes3::attributes::identified_object::name)
+        o.get(cim_kit::cgmes3::attributes::identified_object::name)
             .and_then(|v| v.as_str()),
         Some(""),
         "the nested element's text is not the value"
     );
     // The property still ends at its own tag, so what follows it is read normally.
     assert_eq!(
-        o.get(cim_rs::cgmes3::attributes::identified_object::description)
+        o.get(cim_kit::cgmes3::attributes::identified_object::description)
             .and_then(|v| v.as_str()),
         Some("kept")
     );
     assert!(
         report
-            .by_rule(cim_rs::Rule::Structure)
+            .by_rule(cim_kit::Rule::Structure)
             .any(|d| d.message.contains("inside a value")),
         "the deviation is reported: {report}"
     );
@@ -368,7 +368,7 @@ fn objects_without_an_identifier_do_not_collapse_into_one() {
     let mut names: Vec<&str> = ds
         .iter()
         .filter_map(|(_, o)| {
-            o.get(cim_rs::cgmes3::attributes::identified_object::name)?
+            o.get(cim_kit::cgmes3::attributes::identified_object::name)?
                 .as_str()
         })
         .collect();
@@ -378,7 +378,7 @@ fn objects_without_an_identifier_do_not_collapse_into_one() {
     // Nothing is invented: the stand-in is opaque, not a plausible-looking UUID, so every
     // later check still sees that the document was wrong.
     assert!(ds.iter().all(|(_, o)| !o.mrid().is_uuid()));
-    assert_eq!(report.by_rule(cim_rs::Rule::Structure).count(), 2);
+    assert_eq!(report.by_rule(cim_kit::Rule::Structure).count(), 2);
 }
 
 /// A lenient read answers a broken document with a diagnostic per problem, so the report
@@ -404,4 +404,226 @@ fn the_report_a_broken_document_produces_is_bounded() {
     // Zero means no limit, for a caller that wants every finding.
     let (_, all) = read_lenient(&doc, &ReadOptions::lenient().with_max_diagnostics(0));
     assert_eq!(all.len(), 5_000);
+}
+
+// ---------------------------------------------------------------------------
+// Entities: never expanded, never fetched, never silent
+// ---------------------------------------------------------------------------
+
+/// A DOCTYPE's entities are not definitions this reader honours: IEC 61970-552 documents
+/// declare no DTD, so an internal subset is either a mistake or an attack — the billion
+/// laughs, or an external entity naming a local file. Neither may expand, and since
+/// keeping the reference literally is a tolerance, each one is reported.
+///
+/// Pins baseline SR-003. It holds today because quick-xml does not process DTDs; this is
+/// what notices if an upgrade ever starts to.
+#[test]
+fn declared_and_external_entities_are_never_expanded() {
+    let doc = r##"<?xml version="1.0"?>
+<!DOCTYPE rdf:RDF [
+  <!ENTITY a "aaaaaaaaaa">
+  <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">
+  <!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">
+  <!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;">
+  <!ENTITY secret SYSTEM "file:///etc/passwd">
+]>
+<rdf:RDF xmlns:cim="http://iec.ch/TC57/CIM100#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <cim:ACLineSegment rdf:ID="_66666666-6666-4666-8666-666666666666">
+    <cim:IdentifiedObject.name>&d;|&secret;</cim:IdentifiedObject.name>
+    <cim:ConductingEquipment.BaseVoltage rdf:resource="#_&secret;"/>
+  </cim:ACLineSegment>
+</rdf:RDF>"##;
+    let (ds, report) = read_lenient(doc, &ReadOptions::lenient());
+
+    let line = ds
+        .find(&Mrid::parse("_66666666-6666-4666-8666-666666666666"))
+        .and_then(|id| ds.get(id))
+        .expect("the line is read");
+    let name = line.get(cim_kit::cgmes3::names::attributes::identified_object::name);
+    assert_eq!(
+        name.and_then(Value::as_str),
+        Some("&d;|&secret;"),
+        "the references stay text"
+    );
+
+    let unexpanded: Vec<_> = report
+        .iter()
+        .filter(|d| d.message.contains("entity"))
+        .collect();
+    assert_eq!(
+        unexpanded.len(),
+        3,
+        "each undefined reference — two in text, one in an attribute — is reported: {report:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The input budget
+// ---------------------------------------------------------------------------
+
+/// A document of `size` bytes whose padding is a comment, so it is a valid model of one
+/// object however large it is made.
+fn padded(id: &str, size: usize) -> String {
+    let head = wrap(&format!(
+        r#"<cim:ACLineSegment rdf:ID="_{id}"><cim:IdentifiedObject.name>x</cim:IdentifiedObject.name></cim:ACLineSegment>
+<!--"#
+    ));
+    let (open, close) = head.split_at(head.rfind("</rdf:RDF>").unwrap());
+    let fill = size.saturating_sub(head.len() + 3);
+    format!("{open}{}-->\n{close}", " ".repeat(fill))
+}
+
+/// A scratch directory for one test, removed and recreated on entry.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("cim-robust-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn too_large(e: &cim_kit::Error) -> (u64, u64) {
+    match e {
+        cim_kit::Error::InputTooLarge { limit, read, .. } => (*limit, *read),
+        other => panic!("expected InputTooLarge, got {other:?}"),
+    }
+}
+
+/// The default is a number the documentation states, so it is a number a test asserts.
+#[test]
+fn the_default_budget_is_two_gibibytes() {
+    assert_eq!(ReadOptions::default().max_input_bytes, 2 << 30);
+    assert_eq!(ReadOptions::strict().max_input_bytes, 2 << 30);
+}
+
+#[test]
+fn a_document_over_the_budget_is_refused() {
+    const MIB: u64 = 1 << 20;
+    let doc = padded("77777777-7777-4777-8777-777777777777", 2 << 20);
+    let mut ds = Dataset::new(SCHEMA);
+    let options = ReadOptions::lenient().with_max_input_bytes(MIB);
+    let err = read_into(&mut ds, doc.as_bytes(), Some("big.xml"), &options).unwrap_err();
+    let (limit, read) = too_large(&err);
+    assert_eq!(limit, MIB);
+    assert!(
+        read > MIB && read <= MIB + (64 << 10),
+        "overshoot is one buffer, not the file: {read}"
+    );
+    assert!(err.to_string().contains("big.xml"), "{err}");
+    assert!(err.to_string().contains("with_max_input_bytes"), "{err}");
+
+    // Zero is no limit, as for `max_diagnostics`.
+    let mut ds = Dataset::new(SCHEMA);
+    read_into(
+        &mut ds,
+        doc.as_bytes(),
+        None,
+        &options.clone().with_max_input_bytes(0),
+    )
+    .expect("an unlimited read takes it all");
+    assert_eq!(ds.len(), 1);
+}
+
+/// One budget per load, not per file: three files that each fit are one model that does
+/// not. And lenient loading, which turns an unreadable file into a `CIM0022` and carries
+/// on, must not do that here — what it would carry on with is part of a model.
+#[test]
+fn a_directory_shares_one_budget_and_leniency_does_not_hide_it() {
+    let dir = scratch("budget-dir");
+    for (i, id) in ["11", "22", "33"].iter().enumerate() {
+        let id = format!("{id}{id}{id}{id}{id}{id}{id}{id}-1111-4111-8111-111111111111");
+        std::fs::write(dir.join(format!("{i}_EQ.xml")), padded(&id, 400 << 10)).unwrap();
+    }
+    let options = ReadOptions::lenient().with_max_input_bytes(1 << 20);
+    let mut ds = Dataset::new(SCHEMA);
+    let err = ds
+        .load_files(cim_kit::instance_files(&dir), &options)
+        .expect_err("the third file exceeds the shared budget");
+    too_large(&err);
+    assert!(
+        err.to_string().contains("2_EQ.xml"),
+        "names the file it stopped in: {err}"
+    );
+
+    // Each file alone is well inside it.
+    let mut one = Dataset::new(SCHEMA);
+    one.load_file(&dir.join("0_EQ.xml"), &options)
+        .expect("one file fits");
+}
+
+/// A decompression bomb: a small archive whose entry inflates far past the budget. What is
+/// counted is what the parser receives, so the archive's own size fields — which its
+/// author writes — are never consulted. The second half makes them lie.
+#[test]
+#[cfg(feature = "zip")]
+fn an_archive_is_charged_its_decompressed_bytes_whatever_it_declares() {
+    use std::io::Write as _;
+
+    let dir = scratch("budget-zip");
+    let path = dir.join("bomb.zip");
+    let inflated = padded("88888888-8888-4888-8888-888888888888", 64 << 20);
+    {
+        let mut zw = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zw.start_file(
+            "EQ.xml",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated),
+        )
+        .unwrap();
+        zw.write_all(inflated.as_bytes()).unwrap();
+        zw.finish().unwrap();
+    }
+    let compressed = std::fs::metadata(&path).unwrap().len();
+    assert!(
+        compressed < 1 << 20,
+        "a real bomb: {compressed} bytes on disk"
+    );
+
+    let options = ReadOptions::lenient().with_max_input_bytes(1 << 20);
+    let mut ds = Dataset::new(SCHEMA);
+    let err = ds.load_file(&path, &options).unwrap_err();
+    let (_, read) = too_large(&err);
+    assert!(
+        read <= (1 << 20) + (64 << 10),
+        "stopped at the budget: {read}"
+    );
+
+    // Now under-declare the entry's size in both the local header and the central
+    // directory. The budget is charged what the parser receives, so the lie changes
+    // nothing.
+    let mut bytes = std::fs::read(&path).unwrap();
+    for (signature, offset) in [(0x0403_4b50_u32, 22), (0x0201_4b50_u32, 24)] {
+        let at = bytes
+            .windows(4)
+            .position(|w| w == signature.to_le_bytes())
+            .expect("header present");
+        bytes[at + offset..at + offset + 4].copy_from_slice(&1024_u32.to_le_bytes());
+    }
+    let lying = dir.join("lying.zip");
+    std::fs::write(&lying, bytes).unwrap();
+    let mut ds = Dataset::new(SCHEMA);
+    let err = ds
+        .load_file(&lying, &options)
+        .expect_err("a declared kilobyte that inflates to 64 MiB is still 64 MiB");
+    let (_, read) = too_large(&err);
+    assert_eq!(
+        read,
+        (1 << 20) + 1,
+        "charged what it produced, not what it declared"
+    );
+}
+
+/// Sniffing reads the first MiB and no more: `detect_vintage` sniffs every file of a set
+/// before loading any, so an unbounded sniff would be a second, uncounted pass.
+#[test]
+fn sniffing_reads_a_bounded_prefix() {
+    let declared = |pad: usize| {
+        format!(
+            "<?xml version=\"1.0\"?>\n<!--{}-->\n<rdf:RDF xmlns:cim=\"http://iec.ch/TC57/CIM100#\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"/>",
+            " ".repeat(pad)
+        )
+    };
+    let near = cim_kit::reader::sniff(declared(1000).as_bytes()).unwrap();
+    assert!(near.is_some(), "a root in the first MiB is found");
+    let far = cim_kit::reader::sniff(declared(2 << 20).as_bytes()).unwrap();
+    assert!(far.is_none(), "a root past the first MiB is not looked for");
 }

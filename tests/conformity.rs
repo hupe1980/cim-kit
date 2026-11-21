@@ -7,8 +7,8 @@
 
 mod common;
 
-use cim_rs::cgmes3::SCHEMA;
-use cim_rs::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
 
 #[test]
 fn reads_the_microgrid_base_case() {

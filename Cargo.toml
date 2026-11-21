@@ -1,10 +1,11 @@
 [package]
-# `cim` on crates.io is taken by an unrelated code generator, so the package is published
-# under the repository's own name and the library keeps Cargo's default `cim_rs` for it.
-# `[lib] name = "cim"` would recover the shorter import at the cost of an import path that
-# does not match what the reader typed into `cargo add`.
-name = "cim-rs"
-version = "0.3.0"
+# `cim` on crates.io is taken by an unrelated code generator, so the package is `cim-kit` —
+# the name its sibling crates share (`ocpp-kit`, `s2-kit`, `matter-kit`) — and the library
+# keeps Cargo's default `cim_kit`. `[lib] name = "cim"` would recover the shorter import at
+# the cost of an import path that does not match what the reader typed into `cargo add`.
+# Published as `cim-rs` up to 0.3.
+name = "cim-kit"
+version = "0.4.0"
 description = "IEC CIM/CGMES for power systems: CIM/XML I/O that reproduces the file set, profile-aware validation, typed RDF export"
 keywords = ["cim", "cgmes", "iec61970", "power-systems", "grid"]
 categories = ["science", "parser-implementations", "encoding"]
@@ -50,7 +51,7 @@ edition = "2024"
 # `let` chains, used throughout, stabilised in 1.88.
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/hupe1980/cim-rs"
+repository = "https://github.com/hupe1980/cim-kit"
 authors = ["Frank Hübner <hupe@huebner-frank.de>"]
 
 [workspace.dependencies]
@@ -74,7 +75,7 @@ cgmes2 = []
 # Read and write CGMES model sets packaged as zip archives.
 zip = ["dep:zip"]
 
-# The `cim` command line: `cargo install cim-rs --features cli`. Off by default so using the
+# The `cim` command line: `cargo install cim-kit --features cli`. Off by default so using the
 # crate as a library never compiles a binary. Implies `zip` — a model set given to a command
 # line is as often an archive as a directory — and adds no dependency of its own.
 cli = ["zip"]

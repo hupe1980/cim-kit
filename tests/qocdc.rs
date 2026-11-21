@@ -23,15 +23,15 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use cim_rs::prelude::*;
-use cim_rs::{Rule, Severity};
+use cim_kit::prelude::*;
+use cim_kit::{Rule, Severity};
 
 /// The outer archives `fetch-specs` leaves in place, smallest first.
 ///
 /// TC1 and TC2 are 40 MiB together, cover every test case type, and run in about eight
 /// seconds — a gate that takes a minute is a gate people turn off. TC3 and TC4 are 113 MiB
 /// and 463 MiB of more of the same, which is worth running somewhere slower than every
-/// `cargo test`: set `CIM_QOCDC_ALL=1` for all four, as the scheduled workflow does.
+/// `cargo test`: set `CIM_QOCDC_ALL=1` for all four, which CONTRIBUTING.md lists as a by-hand check.
 const QUICK: [&str; 2] = ["TC1.zip", "TC2.zip"];
 const ALL: [&str; 4] = ["TC1.zip", "TC2.zip", "TC3.zip", "TC4.zip"];
 
@@ -104,10 +104,10 @@ fn every_quality_check_model_set_is_read_and_none_of_them_is_fatal() {
     let mut objects = 0usize;
 
     for dir in &sets {
-        let files = cim_rs::instance_files(dir);
+        let files = cim_kit::instance_files(dir);
         // Detection over the whole set, not its first file: one of these sets begins with
         // an archive that is deliberately not XML.
-        let Some(schema) = cim_rs::load::detect_vintage(&files) else {
+        let Some(schema) = cim_kit::load::detect_vintage(&files) else {
             undetected.push(dir.strip_prefix(&work).unwrap().display().to_string());
             continue;
         };
@@ -149,7 +149,7 @@ fn every_quality_check_model_set_is_read_and_none_of_them_is_fatal() {
     unreadable.sort();
     if archives.len() > QUICK.len() {
         // The larger archives bring their own broken files; what is pinned is the set the
-        // quick run sees, so the scheduled run asserts the weaker thing — that every one of
+        // quick run sees, so the full run asserts the weaker thing — that every one of
         // them was *named*, which the loop above already checked, and that the count did
         // not collapse to zero.
         assert!(
@@ -215,8 +215,8 @@ fn every_readable_quality_check_file_re_exports_as_the_document_it_was() {
 
     for dir in model_sets(&work) {
         let rel = dir.strip_prefix(&work).unwrap().display().to_string();
-        let inputs = cim_rs::instance_files(&dir);
-        let Some(schema) = cim_rs::load::detect_vintage(&inputs) else {
+        let inputs = cim_kit::instance_files(&dir);
+        let Some(schema) = cim_kit::load::detect_vintage(&inputs) else {
             continue;
         };
         let mut ds = Dataset::new(schema);
@@ -349,8 +349,8 @@ fn the_quality_corpus_does_not_differ_from_itself_and_exports_as_interchange() {
 
     for dir in model_sets(&work) {
         let rel = dir.strip_prefix(&work).unwrap().display().to_string();
-        let inputs = cim_rs::instance_files(&dir);
-        let Some(schema) = cim_rs::load::detect_vintage(&inputs) else {
+        let inputs = cim_kit::instance_files(&dir);
+        let Some(schema) = cim_kit::load::detect_vintage(&inputs) else {
             continue;
         };
         let mut ds = Dataset::new(schema);
@@ -371,10 +371,10 @@ fn the_quality_corpus_does_not_differ_from_itself_and_exports_as_interchange() {
         }
 
         let mut buf = Vec::new();
-        if cim_rs::rdf::write(
+        if cim_kit::rdf::write(
             &ds,
             &mut buf,
-            &cim_rs::RdfOptions::new(cim_rs::Syntax::NTriples),
+            &cim_kit::RdfOptions::new(cim_kit::Syntax::NTriples),
         )
         .is_err()
         {

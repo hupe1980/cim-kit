@@ -1,11 +1,11 @@
 +++
 title = "Concepts"
-description = "What a CGMES profile set is, why a model is many files, how mRIDs identify objects, and why cim-rs stores objects sparsely behind generated typed views."
+description = "What a CGMES profile set is, why a model is many files, how mRIDs identify objects, and why cim-kit stores objects sparsely behind generated typed views."
 weight = 20
 +++
 
 If you already know CGMES, skip to
-[the design section](#how-cim-rs-represents-it). If you do not, this page is the
+[the design section](#how-cim-kit-represents-it). If you do not, this page is the
 background the rest of the documentation assumes.
 
 ## The standards, briefly
@@ -24,7 +24,7 @@ measurements. Three parts matter here:
 and attributes, split into the pieces a grid exchange actually needs. CGMES 3.0 is the
 current interop target; CGMES 2.4.15 is what most of Europe has been exchanging since 2021.
 
-`cim-rs` reads the RDFS vocabularies ENTSO-E publishes and generates the whole typed model
+`cim-kit` reads the RDFS vocabularies ENTSO-E publishes and generates the whole typed model
 from them, so adopting a new vintage is a regeneration rather than a rewrite.
 
 ## A model is a set of files
@@ -46,8 +46,8 @@ each shipped as its own instance file:
 The same object appears in several of them. A `SynchronousMachine` gets its ratings from
 EQ and its dispatch from SSH — **under one identifier**. Neither file is the whole object.
 
-That is why the unit of work in `cim-rs` is a
-[`Dataset`](https://docs.rs/cim-rs/latest/cim_rs/dataset/struct.Dataset.html), not a
+That is why the unit of work in `cim-kit` is a
+[`Dataset`](https://docs.rs/cim-kit/latest/cim_kit/dataset/struct.Dataset.html), not a
 document: loading several files merges each object's attributes rather than producing
 duplicates, and load order does not matter.
 
@@ -86,13 +86,13 @@ precision a producer intended.
 `Mrid` — only the number is the value:
 
 ```rust
-# use cim_rs::value::Value;
-# use cim_rs::schema::Primitive;
+# use cim_kit::value::Value;
+# use cim_kit::schema::Primitive;
 let read = Value::parse_primitive(Primitive::Float, "0e+000")?;
 assert_eq!(read.as_f64(), Some(0.0));
 assert_eq!(read.to_lexical().as_deref(), Some("0e+000"));
 assert_eq!(read, Value::from(0.0));
-# Ok::<(), cim_rs::value::ParseValueError>(())
+# Ok::<(), cim_kit::value::ParseValueError>(())
 ```
 
 So a re-exported file is the file that was read, a difference between two model states never
@@ -105,9 +105,9 @@ A Topology file writes `TopologicalNode` with `rdf:ID` — Topology introduces i
 records which is which by marking the second kind `cims:stereotype Description`.
 
 Deriving it from the profile keyword instead silently rewrote 49,255 identifiers in one
-published State Variables file. `cim-rs` reads the stereotype.
+published State Variables file. `cim-kit` reads the stereotype.
 
-## How `cim-rs` represents it
+## How `cim-kit` represents it
 
 ### Sparse storage, not a struct per class
 
@@ -125,8 +125,8 @@ partition point; memory is proportional to real content.
 Ergonomics come from generated **zero-cost views** instead:
 
 ```rust
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::views::ACLineSegment;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::views::ACLineSegment;
 
 fn impedances(grid: &Dataset) {
     for line in grid.view::<ACLineSegment>() {
@@ -147,8 +147,8 @@ IEC 61970-501 serializes exactly one side of each association; the other is deri
 inversion. Following one forwards is a lookup:
 
 ```rust
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::views::Terminal;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::views::Terminal;
 
 fn owners(grid: &Dataset) {
     for terminal in grid.view::<Terminal>() {
@@ -163,11 +163,11 @@ fn owners(grid: &Dataset) {
 Following one backwards is a scan unless you index it, so build the index once:
 
 ```rust
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::{attributes, views::Substation};
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::{attributes, views::Substation};
 
 fn voltage_levels_of_each_substation(grid: &Dataset) {
-    let inverse = cim_rs::InverseIndex::build(grid);
+    let inverse = cim_kit::InverseIndex::build(grid);
     for substation in grid.view::<Substation>() {
         let levels = inverse.referrers(attributes::voltage_level::Substation, substation.mrid());
         println!("{:?}: {} voltage level(s)", substation.name(), levels.len());
@@ -182,8 +182,8 @@ A few CIM types have no identity of their own — a `StreetAddress` inside
 `rdf:parseType="Resource"`, and they nest. They are stored as values, not objects:
 
 ```rust
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::views::Location;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::views::Location;
 
 fn towns(grid: &Dataset) {
     for location in grid.view::<Location>() {

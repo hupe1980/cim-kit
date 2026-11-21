@@ -19,7 +19,7 @@
 {%- set page_url = current_url | default(value=config.base_url) -%}
 {%- set is_home = page_url == config.base_url ~ "/" -%}
 
-<title>{% if is_home %}{{ page_title }}{% else %}{{ page_title }} · cim-rs{% endif %}</title>
+<title>{% if is_home %}{{ page_title }}{% else %}{{ page_title }} · cim-kit{% endif %}</title>
 <meta name="description" content="{{ page_desc }}">
 <meta name="keywords" content="{{ config.extra.keywords }}">
 <meta name="author" content="{{ config.author }}">
@@ -34,7 +34,7 @@
 <meta property="og:image" content="{{ get_url(path='og.png') | safe }}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="cim-rs — IEC CIM / CGMES for Rust">
+<meta property="og:image:alt" content="cim-kit — IEC CIM / CGMES for Rust">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="{{ page_title }}">
 <meta name="twitter:description" content="{{ page_desc }}">
@@ -57,7 +57,7 @@
 {
   "@context": "https://schema.org",
   "@type": "SoftwareSourceCode",
-  "name": "cim-rs",
+  "name": "cim-kit",
   "description": {{ config.description | json_encode | safe }},
   "url": "{{ config.base_url | safe }}",
   "codeRepository": "{{ config.extra.repository }}",
@@ -100,7 +100,7 @@ try {
       <svg class="mark" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <path d="M4 20V9l4-5 4 5 4-5 4 5v11"/><path d="M4 14h16"/>
       </svg>
-      <span>cim-rs</span>
+      <span>cim-kit</span>
     </a>
     <nav class="nav" aria-label="Main">
       {%- for item in config.extra.nav %}
@@ -128,7 +128,7 @@ try {
 <footer class="site-footer">
   <div class="wrap">
     <p>
-      <strong>cim-rs</strong> — IEC Common Information Model for power systems, in Rust.
+      <strong>cim-kit</strong> — IEC Common Information Model for power systems, in Rust.
       Licensed {{ config.extra.license }}.
     </p>
     <p class="muted">

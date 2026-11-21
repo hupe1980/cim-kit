@@ -1,6 +1,6 @@
 +++
 title = "Performance"
-description = "Measured throughput of cim-rs on the ENTSO-E RealGrid conformity model — 112 MiB, 188,547 objects — and the design decisions the numbers come from."
+description = "Measured throughput of cim-kit on the ENTSO-E RealGrid conformity model — 112 MiB, 188,547 objects — and the design decisions the numbers come from."
 weight = 90
 +++
 
@@ -18,7 +18,7 @@ measure parsing rather than the disk.
 | Build the inverse index | **0.04 s** | |
 
 ```bash
-cargo bench -p cim-rs
+cargo bench -p cim-kit
 ```
 
 The benchmark also measures a synthetic model, so it runs without the standards corpus.
@@ -57,13 +57,13 @@ be parsed on its own thread and the parts merged. No dependency is needed — `s
 scopes borrow the schema and the paths directly:
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
 
-fn main() -> cim_rs::Result<()> {
-    let files = cim_rs::instance_files("RealGrid/");
+fn main() -> cim_kit::Result<()> {
+    let files = cim_kit::instance_files("RealGrid/");
 
-    let read: Vec<cim_rs::Result<Dataset>> = std::thread::scope(|scope| {
+    let read: Vec<cim_kit::Result<Dataset>> = std::thread::scope(|scope| {
         let readers: Vec<_> = files
             .iter()
             .map(|file| scope.spawn(move || Dataset::load(SCHEMA, [file])))

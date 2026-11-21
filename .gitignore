@@ -35,6 +35,14 @@ target
 # come back by accident.
 CONCEPT.md
 
+# This project's own feature specifications, and the Spec Kit machinery that produces them: one
+# `specs/NNN-slug/` per ROADMAP item, `.specify/memory/constitution.md`, the threatspec extension
+# and the `/speckit-*` skills. Same rule as `concepts/` — internal, and the published tree never
+# cites a path into them. Matching eebus, sepa, ocpp-kit and openadr.
+/specs/
+/.specify/
+/.claude/
+
 # Zola build output
 /site/public/
 /site/static/processed_images/

@@ -1,17 +1,17 @@
 +++
 title = "Validation"
-description = "The structural checks cim-rs derives from the CGMES RDFS vocabulary, the full CIM0001–CIM0022 rule catalogue, and where SHACL takes over."
+description = "The structural checks cim-kit derives from the CGMES RDFS vocabulary, the full CIM0001–CIM0022 rule catalogue, and where SHACL takes over."
 weight = 40
 +++
 
-`cim-rs` performs exactly the checks the RDFS vocabulary can justify: cardinality,
+`cim-kit` performs exactly the checks the RDFS vocabulary can justify: cardinality,
 datatypes, class membership, reference targets, profile membership, identifier conformance,
 header structure. Semantic rules that ENTSO-E publishes as **SHACL shapes** are deliberately
 out of scope — export with [`rdf`](@/docs/rdf.md) and run them with a SHACL engine.
 
 ```rust
-use cim_rs::prelude::*;
-use cim_rs::ValidateOptions;
+use cim_kit::prelude::*;
+use cim_kit::ValidateOptions;
 
 fn check(grid: &Dataset) -> bool {
     let _defaults = grid.validate();
@@ -28,7 +28,7 @@ fn check(grid: &Dataset) -> bool {
 ## Rule catalogue
 
 Codes are stable, so a pipeline can filter and fail on a class of problem without matching
-message text. `cim_rs::Rule::ALL` enumerates them.
+message text. `cim_kit::Rule::ALL` enumerates them.
 
 **Raised by** says where a finding comes from, because they arrive in different reports:
 *read* is the `LoadReport` a load returns, *check* is what `validate()` produces. A rule
@@ -52,7 +52,7 @@ model raises the *read* rules too.
 | `CIM0011` | `AbstractInstantiated` | read · check | An abstract class has an instance |
 | `CIM0012` | `Deprecated` | read · check | A deprecated class or attribute is in use |
 | `CIM0013` | `MalformedHeader` | check | The `md:FullModel` header is missing or incomplete |
-| `CIM0014` | `UnsatisfiedDependency` | check | A header declares a `Model.DependentOn` that was not loaded |
+| `CIM0014` | `UnsatisfiedDependency` | check, apply | A header declares a `Model.DependentOn` that was not loaded; or a change set supersedes a model that is not loaded, or has a precondition that does not hold, and was not applied |
 | `CIM0015` | `Structure` | read · check | A structural problem that did not prevent reading |
 | `CIM0016` | `DatatypeMismatch` | check | A stored value does not have the shape its attribute declares |
 | `CIM0017` | `FixedValueMismatch` | check | An attribute the schema pins with `cims:isFixed` holds something else |
@@ -130,7 +130,7 @@ one.
 
 **`CIM0020`: `rdf:ID` is an XML `NCName`.** Every IEC 61970-552 identifier is a UUID and
 `_` followed by a UUID is always a name, so this cannot fire on conforming input. It fires
-on the input `cim-rs` deliberately keeps verbatim instead of normalizing away — an object a
+on the input `cim-kit` deliberately keeps verbatim instead of normalizing away — an object a
 producer identified with an absolute IRI, say. `rdf:ID="_http://host/EQ.xml#Sub1"` is
 *well-formed XML* and *invalid RDF/XML*, which is exactly the combination a well-formedness
 check cannot catch. The writer resolves the common case by writing `rdf:about` with the IRI
@@ -147,10 +147,10 @@ A different question from validity: how much of each profile does this model set
 carry?
 
 ```rust
-use cim_rs::prelude::*;
+use cim_kit::prelude::*;
 
 fn coverage(grid: &Dataset) {
-    for cov in cim_rs::validate::profile_coverage(grid) {
+    for cov in cim_kit::validate::profile_coverage(grid) {
         println!("{:<6} {:>7} objects {:>9} values", cov.keyword, cov.objects, cov.attributes);
     }
 }
@@ -162,7 +162,7 @@ export would contain.
 ## Choosing checks
 
 ```rust
-use cim_rs::ValidateOptions;
+use cim_kit::ValidateOptions;
 
 fn options() -> ValidateOptions {
     ValidateOptions {

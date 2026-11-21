@@ -41,7 +41,7 @@ fn cims(local: &str) -> String {
 
 /// Profile membership as a bitmask over [`Schema::profiles`].
 ///
-/// The same width as the runtime `cim_rs::schema::ProfileMask` it is emitted into, and it
+/// The same width as the runtime `cim_kit::schema::ProfileMask` it is emitted into, and it
 /// has to stay that way: this is shifted by profile index, and Rust masks an over-wide shift
 /// in release builds rather than failing, which would alias two profiles onto one bit in the
 /// tables everything else is derived from.
@@ -294,6 +294,64 @@ impl Schema {
             .collect()
     }
 
+    /// How deeply compounds nest inside compounds, or the cycle that makes it unbounded.
+    ///
+    /// A compound is written inline, so the reader enters one only through an attribute
+    /// the schema types as a compound, and the writers recurse into it. The depth of that
+    /// recursion is therefore a property of the vocabulary rather than of any document —
+    /// bounded today only because no published profile set declares a compound that holds
+    /// itself. This makes it a checked property: a vintage that did would let a hostile
+    /// document nest without limit, so generation refuses it. Inherited attributes count,
+    /// and so does every subclass of a range, since either may stand where it is declared.
+    pub fn compound_depth(&self) -> Result<usize> {
+        fn below(
+            schema: &Schema,
+            class: &Name,
+            path: &mut Vec<Name>,
+            memo: &mut BTreeMap<Name, usize>,
+        ) -> Result<usize> {
+            if let Some(start) = path.iter().position(|n| n == class) {
+                let cycle: Vec<&str> = path[start..]
+                    .iter()
+                    .chain([class])
+                    .map(|n| n.local.as_str())
+                    .collect();
+                bail!(
+                    "{}: compound types form a cycle ({}), so a document could nest them \
+                     without limit",
+                    schema.vintage,
+                    cycle.join(" → ")
+                );
+            }
+            if let Some(&d) = memo.get(class) {
+                return Ok(d);
+            }
+            path.push(class.clone());
+            let mut deepest = 0;
+            for held in schema.descendants(class) {
+                for (_, a) in schema.all_attributes(held) {
+                    if let AttrKind::Compound(range) = &a.kind {
+                        deepest = deepest.max(1 + below(schema, range, path, memo)?);
+                    }
+                }
+            }
+            path.pop();
+            memo.insert(class.clone(), deepest);
+            Ok(deepest)
+        }
+
+        let mut memo = BTreeMap::new();
+        let mut deepest = 0;
+        for class in self.classes.values() {
+            for a in &class.attributes {
+                if let AttrKind::Compound(range) = &a.kind {
+                    deepest = deepest.max(1 + below(self, range, &mut Vec::new(), &mut memo)?);
+                }
+            }
+        }
+        Ok(deepest)
+    }
+
     /// All attributes visible on `name`: own attributes plus every inherited one,
     /// ordered root-first so that base-class fields come first in generated structs.
     pub fn all_attributes(&self, name: &Name) -> Vec<(&Class, &Attribute)> {
@@ -392,7 +450,7 @@ pub fn build(vintage: &str, sources: &[ProfileSource]) -> Result<Schema> {
     if docs.len() > MAX_PROFILES {
         bail!(
             "vintage {} has {} profiles but ProfileMask is {} bits wide; widen \
-             `ir::ProfileMask` and `cim_rs::schema::ProfileMask` together",
+             `ir::ProfileMask` and `cim_kit::schema::ProfileMask` together",
             vintage,
             docs.len(),
             MAX_PROFILES
@@ -1033,7 +1091,7 @@ mod bound_tests {
 
     /// The generator's profile bound, pinned where it can be seen next to the shift.
     ///
-    /// `ir::ProfileMask` and `cim_rs::schema::ProfileMask` have to move together: the
+    /// `ir::ProfileMask` and `cim_kit::schema::ProfileMask` have to move together: the
     /// generator shifts by profile index into the first and emits the result into the
     /// second. `xtask` deliberately does not depend on the crate it generates, so the two
     /// cannot be compared by the compiler — this states the number both are expected to be.
@@ -1063,6 +1121,92 @@ mod tests {
         assert_eq!(Multiplicity::parse("0..n"), Multiplicity::Many);
         assert_eq!(Multiplicity::parse("1..n"), Multiplicity::ManyRequired);
         assert!(Multiplicity::parse("0..2").is_many());
+    }
+
+    fn class(local: &str, parent: Option<&str>, compound: bool, holds: &[(&str, &str)]) -> Class {
+        let name = |l: &str| Name {
+            ns: "http://example.org/cim#".into(),
+            local: l.into(),
+        };
+        Class {
+            name: name(local),
+            parent: parent.map(name),
+            concrete: true,
+            comment: None,
+            attributes: holds
+                .iter()
+                .map(|(attr, range)| Attribute {
+                    name: name(&format!("{local}.{attr}")),
+                    label: (*attr).into(),
+                    kind: AttrKind::Compound(name(range)),
+                    multiplicity: Multiplicity::Optional,
+                    comment: None,
+                    profiles: 1,
+                    deprecated: false,
+                    fixed: None,
+                })
+                .collect(),
+            profiles: 1,
+            defined_in: 1,
+            concrete_in: 1,
+            deprecated: false,
+            compound,
+        }
+    }
+
+    fn schema(classes: Vec<Class>) -> Schema {
+        Schema {
+            vintage: "test".into(),
+            classes: classes.into_iter().map(|c| (c.name.clone(), c)).collect(),
+            ..Schema::default()
+        }
+    }
+
+    #[test]
+    fn compound_depth_is_the_longest_chain_of_held_compounds() {
+        // The shape CGMES 3.0 has: Location → StreetAddress → TownDetail.
+        let s = schema(vec![
+            class("Location", None, false, &[("mainAddress", "StreetAddress")]),
+            class("StreetAddress", None, true, &[("townDetail", "TownDetail")]),
+            class("TownDetail", None, true, &[]),
+        ]);
+        assert_eq!(s.compound_depth().unwrap(), 2);
+        assert_eq!(schema(vec![]).compound_depth().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_compound_that_holds_itself_is_refused() {
+        let s = schema(vec![
+            class("Location", None, false, &[("mainAddress", "Address")]),
+            class("Address", None, true, &[("previous", "Address")]),
+        ]);
+        let e = s.compound_depth().unwrap_err().to_string();
+        assert!(e.contains("Address → Address"), "{e}");
+    }
+
+    #[test]
+    fn a_cycle_through_inheritance_or_a_subclass_is_refused() {
+        // `Detail` inherits nothing cyclic itself, but its subclass holds the base type.
+        let via_subclass = schema(vec![
+            class("Location", None, false, &[("address", "Address")]),
+            class("Address", None, true, &[("detail", "Detail")]),
+            class("Detail", None, true, &[]),
+            class("RichDetail", Some("Detail"), true, &[("of", "Address")]),
+        ]);
+        let e = via_subclass.compound_depth().unwrap_err().to_string();
+        // Reported from wherever the walk entered it; either rotation names the same cycle.
+        assert!(
+            e.contains("Address → Detail → Address") || e.contains("Detail → Address → Detail"),
+            "{e}"
+        );
+
+        // An attribute declared on a parent is held by the child too.
+        let via_parent = schema(vec![
+            class("Base", None, true, &[("inner", "Child")]),
+            class("Child", Some("Base"), true, &[]),
+            class("Holder", None, false, &[("c", "Child")]),
+        ]);
+        assert!(via_parent.compound_depth().is_err());
     }
 
     #[test]

@@ -7,10 +7,10 @@
 
 mod common;
 
-use cim_rs::cgmes3::{SCHEMA, names::attributes as attrs, names::classes, views};
-use cim_rs::error::Rule;
-use cim_rs::prelude::*;
-use cim_rs::reader::{Strictness, read_into};
+use cim_kit::cgmes3::{SCHEMA, names::attributes as attrs, names::classes, views};
+use cim_kit::error::Rule;
+use cim_kit::prelude::*;
+use cim_kit::reader::{Strictness, read_into};
 
 const NS: &str = "http://iec.ch/TC57/CIM100#";
 const EU: &str = "http://iec.ch/TC57/CIM100-European#";
@@ -37,11 +37,11 @@ fn header(profile: &str) -> String {
     )
 }
 
-fn read(source: &str) -> (Dataset, cim_rs::Report) {
+fn read(source: &str) -> (Dataset, cim_kit::Report) {
     read_opts(source, &ReadOptions::lenient())
 }
 
-fn read_opts(source: &str, options: &ReadOptions) -> (Dataset, cim_rs::Report) {
+fn read_opts(source: &str, options: &ReadOptions) -> (Dataset, cim_kit::Report) {
     let mut ds = Dataset::new(SCHEMA);
     // The reader registers the header itself, so each object is recorded against the file
     // it came from.
@@ -135,7 +135,7 @@ fn reads_attributes_from_the_european_extension_namespace() {
 
     // Writing must put it back in the eu namespace, not cim.
     let mut buf = Vec::new();
-    cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
+    cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
     let text = String::from_utf8(buf).unwrap();
     assert!(
         text.contains("<eu:IdentifiedObject.shortName>"),
@@ -225,7 +225,7 @@ fn strict_mode_refuses_what_the_schema_does_not_define() {
     let mut ds = Dataset::new(SCHEMA);
     let err = read_into(&mut ds, src.as_bytes(), None, &ReadOptions::strict()).unwrap_err();
     assert!(
-        matches!(err, cim_rs::Error::NotCimXml(_)),
+        matches!(err, cim_kit::Error::NotCimXml(_)),
         "expected a schema error, got {err:?}"
     );
 }
@@ -264,7 +264,7 @@ fn xml_special_characters_survive_a_round_trip() {
     ds.insert(obj);
 
     let mut buf = Vec::new();
-    cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
+    cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
     let text = String::from_utf8(buf.clone()).unwrap();
     common::assert_well_formed("escaped output", &text);
     // The raw metacharacters must not appear unescaped inside the element.
@@ -293,7 +293,7 @@ fn a_non_conforming_identifier_containing_whitespace_survives_the_attribute() {
     ds.insert(Object::new(classes::ACLineSegment, Mrid::parse(weird)));
 
     let mut buf = Vec::new();
-    cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
+    cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
     let text = String::from_utf8(buf).unwrap();
     common::assert_well_formed("identifier output", &text);
 
@@ -315,7 +315,7 @@ fn a_non_conforming_identifier_containing_whitespace_survives_the_attribute() {
 // ---------------------------------------------------------------------------
 
 /// Everything the writer can emit, in one document.
-fn kitchen_sink() -> (Dataset, cim_rs::header::ModelHeader) {
+fn kitchen_sink() -> (Dataset, cim_kit::header::ModelHeader) {
     let src = r##"<?xml version="1.0" encoding="UTF-8"?>
 <rdf:RDF xmlns:cim="http://iec.ch/TC57/CIM100#"
          xmlns:eu="http://iec.ch/TC57/CIM100-European#"
@@ -353,7 +353,7 @@ fn every_document_the_writer_produces_is_well_formed_xml() {
     let (ds, header) = kitchen_sink();
     let render = |options: &WriteOptions| {
         let mut buf = Vec::new();
-        cim_rs::writer::write(&ds, &mut buf, options).unwrap();
+        cim_kit::writer::write(&ds, &mut buf, options).unwrap();
         String::from_utf8(buf).unwrap()
     };
 
@@ -389,11 +389,16 @@ fn every_document_the_writer_produces_is_well_formed_xml() {
 
 #[test]
 fn a_difference_document_is_well_formed_xml() {
-    let diff = cim_rs::reader::read_difference(SCHEMA, DIFFERENCE.as_bytes(), Some("diff.xml"))
-        .unwrap()
-        .unwrap();
+    let diff = cim_kit::reader::read_difference(
+        SCHEMA,
+        DIFFERENCE.as_bytes(),
+        Some("diff.xml"),
+        &ReadOptions::default(),
+    )
+    .unwrap()
+    .unwrap();
     let mut buf = Vec::new();
-    cim_rs::writer::write_difference(SCHEMA, &diff, &mut buf, &WriteOptions::default()).unwrap();
+    cim_kit::writer::write_difference(SCHEMA, &diff, &mut buf, &WriteOptions::default()).unwrap();
     let text = String::from_utf8(buf).unwrap();
     common::assert_well_formed("difference", &text);
     assert_eq!(text.matches("xmlns:dm=").count(), 1, "{text}");
@@ -412,7 +417,7 @@ fn the_rdf_namespace_is_never_declared_under_a_second_prefix() {
     );
     let (ds, header) = kitchen_sink();
     let mut buf = Vec::new();
-    cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default().with_header(header)).unwrap();
+    cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default().with_header(header)).unwrap();
     let text = String::from_utf8(buf).unwrap();
     assert_eq!(
         text.matches(rdf_ns).count(),
@@ -435,7 +440,7 @@ fn a_document_written_with_default_options_carries_a_derived_header() {
     let eq = SCHEMA.profile_by_keyword("EQ").unwrap();
 
     let mut buf = Vec::new();
-    cim_rs::writer::write_profile(&ds, eq, &mut buf, &WriteOptions::default()).unwrap();
+    cim_kit::writer::write_profile(&ds, eq, &mut buf, &WriteOptions::default()).unwrap();
     let text = String::from_utf8(buf).unwrap();
     common::assert_well_formed("derived header", &text);
 
@@ -448,12 +453,12 @@ fn a_document_written_with_default_options_carries_a_derived_header() {
     );
     // Deterministic and clock-free: the same model exports to the same header twice.
     let mut again = Vec::new();
-    cim_rs::writer::write_profile(&ds, eq, &mut again, &WriteOptions::default()).unwrap();
+    cim_kit::writer::write_profile(&ds, eq, &mut again, &WriteOptions::default()).unwrap();
     assert_eq!(text, String::from_utf8(again).unwrap());
 
     // And it is genuinely optional, rather than merely absent by default.
     let mut none = Vec::new();
-    cim_rs::writer::write_profile(&ds, eq, &mut none, &WriteOptions::default().headerless())
+    cim_kit::writer::write_profile(&ds, eq, &mut none, &WriteOptions::default().headerless())
         .unwrap();
     assert!(!String::from_utf8(none).unwrap().contains("FullModel"));
 }
@@ -478,7 +483,7 @@ fn a_header_property_with_no_prefix_is_given_one() {
     assert_eq!(h.extra[0].prefix, "");
 
     let mut buf = Vec::new();
-    cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default().with_header(h)).unwrap();
+    cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default().with_header(h)).unwrap();
     let text = String::from_utf8(buf).unwrap();
     common::assert_well_formed("default-namespace header property", &text);
     assert!(!text.contains("<:"), "{text}");
@@ -505,7 +510,7 @@ fn writing_a_profile_emits_only_that_profile_and_reparses() {
 
     let render = |p| {
         let mut buf = Vec::new();
-        cim_rs::writer::write_profile(&ds, p, &mut buf, &WriteOptions::default()).unwrap();
+        cim_kit::writer::write_profile(&ds, p, &mut buf, &WriteOptions::default()).unwrap();
         String::from_utf8(buf).unwrap()
     };
 
@@ -544,7 +549,7 @@ fn many_valued_attributes_keep_every_occurrence() {
     assert_eq!(referrers.len(), 1);
 
     // The prebuilt index gives the same answer.
-    let index = cim_rs::InverseIndex::build(&ds);
+    let index = cim_kit::InverseIndex::build(&ds);
     assert_eq!(index.referrers(diagram_ref, &target).len(), 1);
 }
 
@@ -558,7 +563,7 @@ fn a_document_without_an_rdf_root_is_rejected() {
         &ReadOptions::lenient(),
     )
     .unwrap_err();
-    assert!(matches!(err, cim_rs::Error::NotCimXml(_)), "{err:?}");
+    assert!(matches!(err, cim_kit::Error::NotCimXml(_)), "{err:?}");
 }
 
 #[test]
@@ -571,7 +576,7 @@ fn malformed_xml_is_an_error_not_a_panic() {
         &ReadOptions::lenient(),
     )
     .unwrap_err();
-    assert!(matches!(err, cim_rs::Error::Xml(_)), "{err:?}");
+    assert!(matches!(err, cim_kit::Error::Xml(_)), "{err:?}");
 }
 
 #[test]
@@ -613,7 +618,7 @@ fn validation_finds_dangling_references_and_wrong_targets() {
     ));
     let (ds, _) = read(&src);
 
-    let report = cim_rs::validate::validate(&ds);
+    let report = cim_kit::validate::validate(&ds);
     assert_eq!(
         report.by_rule(Rule::DanglingReference).count(),
         1,
@@ -660,7 +665,7 @@ fn schema_lookups_are_consistent() {
         let ns = SCHEMA.namespace(v.ns).iri;
         assert_eq!(
             SCHEMA.find_enum_value(ns, v.name),
-            Some(cim_rs::schema::EnumValueId(i as u16)),
+            Some(cim_kit::schema::EnumValueId(i as u16)),
             "enum literal {} not findable",
             v.name
         );
@@ -795,7 +800,7 @@ fn conflicting_values_across_profiles_keep_both_files_populated() {
     let render = |kw: &str| {
         let p = SCHEMA.profile_by_keyword(kw).unwrap();
         let mut buf = Vec::new();
-        cim_rs::writer::write_profile(&ds, p, &mut buf, &WriteOptions::default()).unwrap();
+        cim_kit::writer::write_profile(&ds, p, &mut buf, &WriteOptions::default()).unwrap();
         String::from_utf8(buf).unwrap()
     };
     for kw in ["EQ", "TP"] {
@@ -889,9 +894,14 @@ fn a_difference_can_change_an_objects_class() {
         "LinearShuntCompensator"
     );
 
-    let diff = cim_rs::reader::read_difference(SCHEMA, diff_doc.as_bytes(), Some("diff.xml"))
-        .unwrap()
-        .expect("a difference model");
+    let diff = cim_kit::reader::read_difference(
+        SCHEMA,
+        diff_doc.as_bytes(),
+        Some("diff.xml"),
+        &ReadOptions::default(),
+    )
+    .unwrap()
+    .expect("a difference model");
     // The statement group names its class, which is what makes reclassification possible.
     assert!(diff.forward.iter().all(|s| s.class.is_some()));
 
@@ -1014,7 +1024,7 @@ fn compound_values_round_trip_through_the_writer() {
     let (ds, _) = read(&source);
 
     let mut buf = Vec::new();
-    cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
+    cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
     let text = String::from_utf8(buf).unwrap();
     assert!(
         text.contains(r#"rdf:parseType="Resource""#),
@@ -1087,15 +1097,15 @@ fn header_properties_outside_the_model_vocabulary_survive_a_round_trip() {
     assert_eq!(h.extra[0].prefix, "dcat");
     assert_eq!(
         h.extra[0].value,
-        cim_rs::header::HeaderValue::Text("EQ".to_owned())
+        cim_kit::header::HeaderValue::Text("EQ".to_owned())
     );
     assert_eq!(
         h.extra[1].value,
-        cim_rs::header::HeaderValue::Resource("https://example.invalid/model".to_owned())
+        cim_kit::header::HeaderValue::Resource("https://example.invalid/model".to_owned())
     );
 
     let mut buf = Vec::new();
-    cim_rs::writer::write(
+    cim_kit::writer::write(
         &ds,
         &mut buf,
         &WriteOptions::default().with_header(h.clone()),
@@ -1147,9 +1157,14 @@ const DIFFERENCE: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 
 #[test]
 fn a_difference_model_round_trips_through_the_writer() {
-    let diff = cim_rs::reader::read_difference(SCHEMA, DIFFERENCE.as_bytes(), Some("diff.xml"))
-        .unwrap()
-        .expect("no difference read");
+    let diff = cim_kit::reader::read_difference(
+        SCHEMA,
+        DIFFERENCE.as_bytes(),
+        Some("diff.xml"),
+        &ReadOptions::default(),
+    )
+    .unwrap()
+    .expect("no difference read");
     assert_eq!(diff.reverse.len(), 1);
     assert_eq!(diff.forward.len(), 2);
     // The statement group that introduces the breaker used `rdf:ID`; the one that renames
@@ -1158,7 +1173,7 @@ fn a_difference_model_round_trips_through_the_writer() {
     assert!(diff.forward[1].defines_subject);
 
     let mut buf = Vec::new();
-    cim_rs::writer::write_difference(SCHEMA, &diff, &mut buf, &WriteOptions::default()).unwrap();
+    cim_kit::writer::write_difference(SCHEMA, &diff, &mut buf, &WriteOptions::default()).unwrap();
     let text = String::from_utf8(buf).unwrap();
     assert!(text.contains("dm:DifferenceModel"), "{text}");
     assert!(text.contains(r#"<cim:Breaker rdf:ID="_66666666"#), "{text}");
@@ -1167,9 +1182,14 @@ fn a_difference_model_round_trips_through_the_writer() {
         "{text}"
     );
 
-    let again = cim_rs::reader::read_difference(SCHEMA, text.as_bytes(), Some("again.xml"))
-        .unwrap()
-        .expect("re-read produced no difference");
+    let again = cim_kit::reader::read_difference(
+        SCHEMA,
+        text.as_bytes(),
+        Some("again.xml"),
+        &ReadOptions::default(),
+    )
+    .unwrap()
+    .expect("re-read produced no difference");
     assert_eq!(again.reverse, diff.reverse);
     assert_eq!(again.forward, diff.forward);
     assert_eq!(again.header.id, diff.header.id);
@@ -1192,7 +1212,7 @@ fn diagnostics_carry_a_position_that_maps_back_to_a_line() {
         .next()
         .expect("no InvalidValue diagnostic");
     let pos = d.position.expect("no position recorded");
-    let (line, _col) = cim_rs::error::line_and_column(&src, pos);
+    let (line, _col) = cim_kit::error::line_and_column(&src, pos);
     assert!(
         src.lines()
             .nth(line as usize - 1)
@@ -1212,12 +1232,12 @@ fn diagnostics_carry_a_position_that_maps_back_to_a_line() {
 fn a_value_of_the_wrong_shape_is_reported_against_the_schema() {
     // CIM/XML exchanges no datatype information, so only the profile can catch this.
     let mut ds = Dataset::new(SCHEMA);
-    let mut obj = cim_rs::Object::new(classes::ACLineSegment, Mrid::parse(A));
+    let mut obj = cim_kit::Object::new(classes::ACLineSegment, Mrid::parse(A));
     obj.set(attrs::ac_line_segment::r, Value::Text("oops".into()));
     obj.set(attrs::identified_object::name, Value::Integer(7));
     ds.insert(obj);
 
-    let report = ds.validate_with(&cim_rs::validate::ValidateOptions::essential());
+    let report = ds.validate_with(&cim_kit::validate::ValidateOptions::essential());
     let found: Vec<&str> = report
         .by_rule(Rule::DatatypeMismatch)
         .map(|d| d.attribute.unwrap_or(""))
@@ -1240,7 +1260,7 @@ fn an_object_known_only_through_a_base_class_is_not_a_wrong_reference_target() {
     <cim:SvStatus.ConductingEquipment rdf:resource="#_{A}"/>
   </cim:SvStatus>"##
     )));
-    let report = ds.validate_with(&cim_rs::validate::ValidateOptions::essential());
+    let report = ds.validate_with(&cim_kit::validate::ValidateOptions::essential());
     assert_eq!(
         report.by_rule(Rule::WrongReferenceTarget).count(),
         0,
@@ -1346,7 +1366,7 @@ fn a_character_xml_cannot_represent_is_stripped_and_reported_on_read() {
 
     // And what comes out is a document another parser will take.
     let mut buf = Vec::new();
-    cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
+    cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
     common::assert_well_formed("re-export", &String::from_utf8(buf).unwrap());
 }
 
@@ -1370,7 +1390,7 @@ fn a_value_built_with_an_unwritable_character_is_reported_and_never_written() {
 
     // The writer cannot emit a document nothing can read, whatever it is handed.
     let mut buf = Vec::new();
-    cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
+    cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
     let out = String::from_utf8(buf).unwrap();
     common::assert_well_formed("export of a hand-built model", &out);
     assert!(out.contains("<cim:IdentifiedObject.name>badname<"), "{out}");
@@ -1398,7 +1418,7 @@ fn an_identifier_that_is_an_iri_is_written_as_rdf_about_rather_than_a_broken_rdf
 
     // The reference resolves: both spellings denote the one opaque identifier.
     let sub = Mrid::parse(iri);
-    assert_eq!(sub.form_in_xml(), cim_rs::IdentifierForm::Iri);
+    assert_eq!(sub.form_in_xml(), cim_kit::IdentifierForm::Iri);
     assert!(ds.by_mrid(&sub).is_some(), "the substation is in the model");
     assert!(
         ds.validate()
@@ -1408,7 +1428,7 @@ fn an_identifier_that_is_an_iri_is_written_as_rdf_about_rather_than_a_broken_rdf
     );
 
     let mut buf = Vec::new();
-    cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
+    cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
     let out = String::from_utf8(buf).unwrap();
 
     // Written as itself, which is both valid RDF/XML and what the source document said.
@@ -1429,7 +1449,7 @@ fn an_identifier_that_is_an_iri_is_written_as_rdf_about_rather_than_a_broken_rdf
 fn an_identifier_with_no_valid_serialization_is_reported_rather_than_silently_broken() {
     let mut ds = Dataset::new(SCHEMA);
     let odd = Mrid::parse("has space");
-    assert_eq!(odd.form_in_xml(), cim_rs::IdentifierForm::Unwritable);
+    assert_eq!(odd.form_in_xml(), cim_kit::IdentifierForm::Unwritable);
     ds.insert(Object::new(classes::Substation, odd.clone()));
 
     let report = ds.validate();
@@ -1490,18 +1510,18 @@ fn a_header_that_follows_its_objects_still_describes_the_file() {
 /// this one leaves in a document that is well-formed XML and not a conforming CGMES file.
 #[test]
 fn a_compound_field_its_class_does_not_declare_is_reported() {
-    use cim_rs::object::Compound;
+    use cim_kit::object::Compound;
 
     let mut ds = Dataset::new(SCHEMA);
     let id = Mrid::parse("22222222-2222-4222-8222-222222222222");
-    let mut location = Object::new(cim_rs::cgmes3::classes::Location, id.clone());
-    let mut address = Compound::new(cim_rs::cgmes3::classes::StreetAddress);
+    let mut location = Object::new(cim_kit::cgmes3::classes::Location, id.clone());
+    let mut address = Compound::new(cim_kit::cgmes3::classes::StreetAddress);
     address.set(
-        cim_rs::cgmes3::attributes::identified_object::name,
+        cim_kit::cgmes3::attributes::identified_object::name,
         Value::from("not a street"),
     );
     location.set(
-        cim_rs::cgmes3::attributes::location::mainAddress,
+        cim_kit::cgmes3::attributes::location::mainAddress,
         Value::from(address),
     );
     ds.insert(location);
@@ -1509,7 +1529,7 @@ fn a_compound_field_its_class_does_not_declare_is_reported() {
     let found: Vec<String> = ds
         .validate()
         .iter()
-        .filter(|d| d.rule == cim_rs::Rule::UnknownAttribute)
+        .filter(|d| d.rule == cim_kit::Rule::UnknownAttribute)
         .map(|d| d.to_string())
         .collect();
     assert_eq!(found.len(), 1, "{found:?}");
@@ -1517,21 +1537,21 @@ fn a_compound_field_its_class_does_not_declare_is_reported() {
 
     // A field the class *does* declare is not reported, at any depth.
     let mut ds = Dataset::new(SCHEMA);
-    let mut location = Object::new(cim_rs::cgmes3::classes::Location, id);
-    let mut address = Compound::new(cim_rs::cgmes3::classes::StreetAddress);
+    let mut location = Object::new(cim_kit::cgmes3::classes::Location, id);
+    let mut address = Compound::new(cim_kit::cgmes3::classes::StreetAddress);
     address.set(
-        cim_rs::cgmes3::attributes::street_address::postalCode,
+        cim_kit::cgmes3::attributes::street_address::postalCode,
         Value::from("1000"),
     );
     location.set(
-        cim_rs::cgmes3::attributes::location::mainAddress,
+        cim_kit::cgmes3::attributes::location::mainAddress,
         Value::from(address),
     );
     ds.insert(location);
     assert!(
         !ds.validate()
             .iter()
-            .any(|d| d.rule == cim_rs::Rule::UnknownAttribute),
+            .any(|d| d.rule == cim_kit::Rule::UnknownAttribute),
         "a conforming compound was reported"
     );
 }
@@ -1642,7 +1662,7 @@ fn an_rdf_id_that_is_not_an_ncname_is_repaired_and_said_so() {
     );
 
     let mut buf = Vec::new();
-    cim_rs::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
+    cim_kit::writer::write(&ds, &mut buf, &WriteOptions::default()).unwrap();
     let out = String::from_utf8(buf).unwrap();
     assert!(out.contains(&format!("rdf:ID=\"_{A}\"")), "{out}");
     common::assert_well_formed("repaired.xml", &out);
@@ -1657,7 +1677,7 @@ fn an_rdf_id_that_is_not_an_ncname_is_repaired_and_said_so() {
 /// the answer is the one IEC 61970-552 gives for a first serialization (D57).
 #[test]
 fn a_class_the_write_set_does_not_declare_is_introduced_rather_than_referred_to() {
-    use cim_rs::writer::{IdStyle, id_style_for};
+    use cim_kit::writer::{IdStyle, id_style_for};
     let eq = SCHEMA
         .profile_by_iri("http://iec.ch/TC57/ns/CIM/CoreEquipment-EU/3.0")
         .expect("the Equipment profile");

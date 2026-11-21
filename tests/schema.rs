@@ -3,7 +3,7 @@
 //! These hold the promises the architecture makes about generated tables, so that adding a
 //! vintage or a third-party profile fails here rather than somewhere far away.
 
-use cim_rs::schema::{ProfileId, Schema};
+use cim_kit::schema::{ProfileId, Schema};
 
 /// Every vintage this build has.
 ///
@@ -15,9 +15,9 @@ fn schemas() -> Vec<&'static Schema> {
     #[allow(unused_mut)]
     let mut out: Vec<&'static Schema> = Vec::new();
     #[cfg(feature = "cgmes3")]
-    out.push(cim_rs::cgmes3::SCHEMA);
+    out.push(cim_kit::cgmes3::SCHEMA);
     #[cfg(feature = "cgmes2")]
-    out.push(cim_rs::cgmes2::SCHEMA);
+    out.push(cim_kit::cgmes2::SCHEMA);
     out
 }
 
@@ -91,7 +91,7 @@ fn a_documents_namespaces_identify_its_vintage() {
 
     #[cfg(all(feature = "cgmes2", feature = "cgmes3"))]
     {
-        use cim_rs::schema::Schema;
+        use cim_kit::schema::Schema;
         assert_eq!(Schema::detect(cim16).map(|s| s.vintage), Some("cgmes2"));
         assert_eq!(Schema::detect(cim100).map(|s| s.vintage), Some("cgmes3"));
 
@@ -99,7 +99,7 @@ fn a_documents_namespaces_identify_its_vintage() {
         // every vintage scores something on every CIM/XML document and only the size of the
         // score separates them.
         let by = |ns: &[&str], v: &str| {
-            cim_rs::VINTAGES
+            cim_kit::VINTAGES
                 .iter()
                 .find(|s| s.vintage == v)
                 .unwrap()
@@ -110,8 +110,8 @@ fn a_documents_namespaces_identify_its_vintage() {
     }
 
     // Nothing CIM about it is nothing to detect.
-    assert!(cim_rs::schema::Schema::detect(["http://example.com/x#"]).is_none());
-    assert!(cim_rs::schema::Schema::detect([]).is_none());
+    assert!(cim_kit::schema::Schema::detect(["http://example.com/x#"]).is_none());
+    assert!(cim_kit::schema::Schema::detect([]).is_none());
     let _ = (cim16, cim100);
 }
 
@@ -126,16 +126,16 @@ fn sniffing_a_document_reads_no_further_than_it_must() {
         r#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
         r#"<cim:Terminal rdf:ID="_x"/></rdf:RDF>"#
     );
-    let found = cim_rs::reader::sniff(doc.as_bytes()).unwrap();
+    let found = cim_kit::reader::sniff(doc.as_bytes()).unwrap();
     assert_eq!(found.map(|s| s.vintage), Some("cgmes3"));
 
     // Not a CIM document, and truncated input: an answer of "no idea", not an error.
     assert!(
-        cim_rs::reader::sniff(&b"<html><body>hi</body></html>"[..])
+        cim_kit::reader::sniff(&b"<html><body>hi</body></html>"[..])
             .unwrap()
             .is_none()
     );
-    assert!(cim_rs::reader::sniff(&b""[..]).unwrap().is_none());
+    assert!(cim_kit::reader::sniff(&b""[..]).unwrap().is_none());
 }
 
 /// Reading against the wrong vintage says so once, at the root, as an error.
@@ -149,30 +149,30 @@ fn a_vintage_mismatch_is_reported_before_it_becomes_noise() {
         r#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
         r#"<cim:Terminal rdf:ID="_x"/></rdf:RDF>"#
     );
-    let mut ds = cim_rs::Dataset::new(cim_rs::cgmes3::SCHEMA);
-    let out = cim_rs::reader::read_into(
+    let mut ds = cim_kit::Dataset::new(cim_kit::cgmes3::SCHEMA);
+    let out = cim_kit::reader::read_into(
         &mut ds,
         doc.as_bytes(),
         Some("t.xml"),
-        &cim_rs::ReadOptions::lenient(),
+        &cim_kit::ReadOptions::lenient(),
     )
     .unwrap();
 
-    let mismatches: Vec<_> = out.report.by_rule(cim_rs::Rule::WrongVintage).collect();
+    let mismatches: Vec<_> = out.report.by_rule(cim_kit::Rule::WrongVintage).collect();
     assert_eq!(mismatches.len(), 1, "expected exactly one: {}", out.report);
     let m = &mismatches[0];
-    assert_eq!(m.severity, cim_rs::Severity::Error);
+    assert_eq!(m.severity, cim_kit::Severity::Error);
     assert!(m.message.contains("cgmes2"), "{}", m.message);
 
     // And the right pairing says nothing at all.
-    let mut ok = cim_rs::Dataset::new(cim_rs::cgmes2::SCHEMA);
-    let out = cim_rs::reader::read_into(
+    let mut ok = cim_kit::Dataset::new(cim_kit::cgmes2::SCHEMA);
+    let out = cim_kit::reader::read_into(
         &mut ok,
         doc.as_bytes(),
         Some("t.xml"),
-        &cim_rs::ReadOptions::lenient(),
+        &cim_kit::ReadOptions::lenient(),
     )
     .unwrap();
-    assert_eq!(out.report.by_rule(cim_rs::Rule::WrongVintage).count(), 0);
+    assert_eq!(out.report.by_rule(cim_kit::Rule::WrongVintage).count(), 0);
     assert_eq!(ok.len(), 1);
 }

@@ -1,16 +1,16 @@
 +++
 title = "Getting started"
-description = "Install cim-rs, load a CGMES model set, navigate it with typed views and check it against the profile."
+description = "Install cim-kit, load a CGMES model set, navigate it with typed views and check it against the profile."
 weight = 10
 +++
 
 ## Install
 
 ```bash
-cargo add cim-rs
+cargo add cim-kit
 ```
 
-The package is `cim-rs`; the library it provides is `cim_rs`, as Cargo's usual
+The package is `cim-kit`; the library it provides is `cim_kit`, as Cargo's usual
 hyphen-to-underscore rule implies. (`cim` on crates.io has been taken since 2022 by an
 unrelated tool.)
 
@@ -22,9 +22,9 @@ unrelated tool.)
 | `cli` | The `cim` command line (implies `zip`) |
 
 ```bash
-cargo add cim-rs --no-default-features --features cgmes2   # only the 2.4.15 vintage
-cargo add cim-rs --features cgmes2,zip                     # both vintages, plus archives
-cargo install cim-rs --features cli                        # the command line
+cargo add cim-kit --no-default-features --features cgmes2   # only the 2.4.15 vintage
+cargo add cim-kit --features cgmes2,zip                     # both vintages, plus archives
+cargo install cim-kit --features cli                        # the command line
 ```
 
 Vintages are independent modules, so enabling only the one you need keeps compile time and
@@ -35,9 +35,9 @@ by accident.
 document, so `Dataset::open` reads it off the root element:
 
 ```rust,no_run
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     // A directory, a zip archive or a single file — the vintage comes from the document.
-    let grid = cim_rs::Dataset::open("MicroGrid-BE")?;
+    let grid = cim_kit::Dataset::open("MicroGrid-BE")?;
     println!("{} objects, read as {}", grid.len(), grid.schema().vintage);
     Ok(())
 }
@@ -53,7 +53,7 @@ why a mismatch is reported as `CIM0021` at the root element rather than left to 
 from one "unknown class" warning per element. The `cim` command line detects by default;
 `--vintage` overrides it.
 
-[`reader::sniff`]: https://docs.rs/cim-rs/latest/cim_rs/reader/fn.sniff.html
+[`reader::sniff`]: https://docs.rs/cim-kit/latest/cim_kit/reader/fn.sniff.html
 
 ## Load a model
 
@@ -61,10 +61,10 @@ A CGMES model is not a file. It is a **set** of profile files that describe the 
 objects from different angles, and in practice it arrives as a directory or a zip archive.
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     let grid = Dataset::load_dir(SCHEMA, "MicroGrid-BE")?;
     println!("{} objects from {} files", grid.len(), grid.headers().len());
     Ok(())
@@ -74,10 +74,10 @@ fn main() -> cim_rs::Result<()> {
 Naming the files works too, and so does merging datasets assembled in parallel:
 
 ```rust,no_run
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::SCHEMA;
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::SCHEMA;
 
-fn main() -> cim_rs::Result<()> {
+fn main() -> cim_kit::Result<()> {
     // Name the files directly …
     let grid = Dataset::load(SCHEMA, ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"])?;
     println!("{} objects", grid.len());
@@ -85,7 +85,7 @@ fn main() -> cim_rs::Result<()> {
     // … or parse them separately and combine. Merging by mRID does not care which
     // dataset an object arrived in, so this is the same model.
     let mut model = Dataset::new(SCHEMA);
-    for part in cim_rs::instance_files("MicroGrid-BE") {
+    for part in cim_kit::instance_files("MicroGrid-BE") {
         model.merge(Dataset::load(SCHEMA, [part])?)?;
     }
     Ok(())
@@ -98,8 +98,8 @@ Typed views are generated from the vocabulary — zero-cost wrappers over the st
 carrying the documentation the standard itself carries.
 
 ```rust
-use cim_rs::prelude::*;
-use cim_rs::cgmes3::{SCHEMA, views::{Terminal, SynchronousMachine}};
+use cim_kit::prelude::*;
+use cim_kit::cgmes3::{SCHEMA, views::{Terminal, SynchronousMachine}};
 
 fn report(grid: &Dataset) {
     for terminal in grid.view::<Terminal>() {
@@ -129,8 +129,8 @@ of each. `x()` returns a `TypedRef`, `x_in(&dataset)` resolves it without alloca
 ## Check it
 
 ```rust
-use cim_rs::prelude::*;
-use cim_rs::ValidateOptions;
+use cim_kit::prelude::*;
+use cim_kit::ValidateOptions;
 
 fn check(grid: &Dataset) -> bool {
     let report = grid.validate_with(&ValidateOptions::thorough());

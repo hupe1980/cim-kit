@@ -14,7 +14,9 @@
 //! * the counts the prose states — "Thirty-six things", "Ten rules" — agree with the
 //!   number of entries, because a list that grows and a sentence that does not is the
 //!   cheapest wrong thing to write;
-//! * every relative link between the documents resolves.
+//! * every relative link between the documents resolves;
+//! * every roadmap item names one local Spec Kit specification under `specs/`, and every
+//!   numbered specification there is named by one item.
 //!
 //! The same reasoning as `tests/docs.rs`, which guards the *published* prose: a document
 //! with no automated check on its content is where the drift lands, and it lands in the
@@ -248,5 +250,71 @@ fn every_link_between_the_documents_resolves() {
     assert!(
         broken.is_empty(),
         "dangling links between concepts documents: {broken:?}"
+    );
+}
+
+/// The roadmap is the spec of specs: every work item in §2–§4 names one folder under
+/// `specs/` on a `**Specified as:**` line, and every numbered folder outside
+/// `specs/archive/` is named by exactly one item. `specs/` is local like these notes, so a
+/// folder nobody names is planning the backlog no longer asks for, and an item naming a
+/// folder that is not there is a plan that was never written.
+#[test]
+fn every_roadmap_item_names_one_specification() {
+    let Some(dir) = concepts() else { return };
+    let roadmap = fs::read_to_string(dir.join("ROADMAP.md")).expect("read ROADMAP.md");
+    let specs = dir.parent().expect("repository root").join("specs");
+    let mut problems = Vec::new();
+    let mut named = BTreeSet::new();
+
+    // An item is a paragraph opening in bold inside §2–§4; its `**Specified as:**` line
+    // follows before the next item or section.
+    let mut in_scope = false;
+    let mut open: Option<String> = None;
+    let close = |item: Option<String>, problems: &mut Vec<String>| {
+        if let Some(item) = item {
+            problems.push(format!("{item:?} names no specification"));
+        }
+    };
+    for line in roadmap.lines() {
+        if let Some(heading) = line.strip_prefix("## ") {
+            close(open.take(), &mut problems);
+            in_scope = ["2.", "3.", "4."].iter().any(|n| heading.starts_with(n));
+        } else if let Some(rest) = line.strip_prefix("**Specified as:** `") {
+            let slug = rest.trim_end_matches('`').to_string();
+            if open.take().is_none() {
+                problems.push(format!("{slug} is named outside an item"));
+            }
+            if !specs.join(&slug).join("spec.md").is_file() {
+                problems.push(format!("specs/{slug}/spec.md does not exist"));
+            }
+            if !named.insert(slug.clone()) {
+                problems.push(format!("{slug} is named twice"));
+            }
+        } else if in_scope && line.starts_with("**") {
+            close(open.take(), &mut problems);
+            let title = line.trim_start_matches("**");
+            open = Some(title.split("**").next().unwrap_or(title).to_string());
+        }
+    }
+    close(open.take(), &mut problems);
+
+    match fs::read_dir(&specs) {
+        Err(_) => problems.push("specs/ is missing".into()),
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let numbered = name.len() > 4 && name[..3].bytes().all(|b| b.is_ascii_digit());
+                if entry.path().is_dir() && numbered && !named.contains(&name) {
+                    problems.push(format!(
+                        "specs/{name} is named by no roadmap item; name it or archive it"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "ROADMAP.md and specs/ disagree:\n  {}",
+        problems.join("\n  ")
     );
 }
