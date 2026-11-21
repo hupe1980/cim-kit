@@ -45,6 +45,14 @@ change set's base — which turned out to be wrong in what this crate computes, 
   published change set does — it named the target — and derives the change set's identifier
   from both sides, so every computed change set's header bytes change.
 - `CIM0014` now also covers a change set refused on apply.
+- **`zip` 2 → 9** (`>= 9.0.5`, Deflate only through pure-Rust zlib-rs). 2.4.2 carries six
+  RustSec advisories — RUSTSEC-2026-0367, -0368, -0369, -0429, -0545, -0548 — in `extract`,
+  AES and stream reading, none on a path the library takes, but a published crate should
+  not require a vulnerable range. The resolver picks the newest 9.x that builds on the MSRV.
+  An archive entry that inflates past its declared size is now refused by `zip` itself, and
+  reported as `Error::Zip` naming the entry; an entry name the archive cannot decode is a
+  `CIM0022` rather than an entry skipped without a word.
+- A failure to *read* the input is `Error::Io`, no longer `Error::Xml`.
 - **Breaking:** `reader::read_difference` takes `&ReadOptions`, so a change set is bounded
   like the model it changes.
 - `reader::sniff` reads at most the first MiB of a document.

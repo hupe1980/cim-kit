@@ -795,9 +795,13 @@ pub fn detect_file(path: &Path) -> Option<&'static Schema> {
     {
         let file = File::open(path).ok()?;
         let mut zip = zip::ZipArchive::new(BufReader::new(file)).ok()?;
-        let mut names: Vec<String> = (0..zip.len())
-            .filter_map(|i| zip.by_index(i).ok().map(|f| f.name().to_owned()))
+        // Only looking for one readable document here; an undecodable name is reported
+        // by the load that reads the archive.
+        let mut names: Vec<String> = zip
+            .file_names()
+            .filter_map(|n| n.ok())
             .filter(|n| n.to_ascii_lowercase().ends_with(".xml"))
+            .map(|n| n.into_owned())
             .collect();
         names.sort();
         let entry = zip.by_name(names.first()?).ok()?;
@@ -934,26 +938,44 @@ impl Dataset {
             .map_err(|e| Error::Zip(format!("{}: {e}", path.display())))?;
 
         // Read entries in name order so a load is reproducible.
-        let mut names: Vec<String> = (0..archive.len())
-            .filter_map(|i| archive.by_index(i).ok().map(|f| f.name().to_owned()))
-            .filter(|n| n.to_ascii_lowercase().ends_with(".xml"))
-            .collect();
+        let mut out = LoadReport::default();
+        let mut names: Vec<String> = Vec::new();
+        for name in archive.file_names() {
+            match name {
+                Ok(n) if n.to_ascii_lowercase().ends_with(".xml") => names.push(n.into_owned()),
+                Ok(_) => {}
+                // An entry whose name the archive cannot decode is an entry this load does
+                // not read, and that is said rather than skipped.
+                Err(e) => out.report.push(
+                    Diagnostic::error(
+                        Rule::UnreadableFile,
+                        format!("an entry name could not be decoded: {e}"),
+                    )
+                    .with_source(path.display().to_string()),
+                ),
+            }
+        }
         names.sort();
 
-        let mut out = LoadReport::default();
         for name in names {
             let entry = archive
                 .by_name(&name)
                 .map_err(|e| Error::Zip(format!("{name}: {e}")))?;
             // The entry's decompressed bytes, counted as the parser takes them: the
             // archive's own size fields are the attacker's to write.
+            // A read failure inside an entry is the archive's — zip refuses an entry that
+            // inflates past the size it declares — so it is reported as one, named.
             let outcome = read_into_within(
                 self,
                 BufReader::with_capacity(1 << 16, entry),
                 Some(&name),
                 options,
                 budget,
-            )?;
+            )
+            .map_err(|e| match e {
+                Error::Io(io) => Error::Zip(format!("{}: {name}: {io}", path.display())),
+                other => other,
+            })?;
             out.report.extend(outcome.report);
             out.objects_read += outcome.objects_read;
             out.files

@@ -618,9 +618,7 @@ impl<'a> Parser<'a> {
         };
 
         loop {
-            let ev = reader
-                .read_event_into(&mut buf)
-                .map_err(|e| Error::Xml(e.to_string()))?;
+            let ev = reader.read_event_into(&mut buf).map_err(parse_error)?;
             let pos = reader.buffer_position();
 
             match ev {
@@ -1660,6 +1658,16 @@ impl<'a> Parser<'a> {
             return Ok(Some(self.attr_value(&attr)?));
         }
         Ok(None)
+    }
+}
+
+/// A parser failure as this crate's error: a failure to *read* stays an I/O error — the
+/// input stopped, or an archive refused to hand out more than it declared — rather than
+/// being reported as malformed XML, which it is not.
+fn parse_error(e: quick_xml::Error) -> Error {
+    match e {
+        quick_xml::Error::Io(io) => Error::Io(io::Error::new(io.kind(), io.to_string())),
+        other => Error::Xml(other.to_string()),
     }
 }
 

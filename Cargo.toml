@@ -60,8 +60,13 @@ anyhow = "1"
 
 [dependencies]
 quick-xml.workspace = true
-zip = { version = "2", optional = true, default-features = false, features = [
-    "deflate",
+# 9.0.5 is the first release clear of RUSTSEC-2026-0367/0368/0369/0429/0545/0548 (all in
+# `extract`, which the library never calls, or in AES and stream reading, which it does not
+# use — but a published crate should not pin a vulnerable range). Only Deflate is enabled:
+# that is what CGMES archives use, and the default set brings five more codecs and the
+# zopfli compressor. Edition 2024 resolves to the newest 9.x that builds on the MSRV.
+zip = { version = "9.0.5", optional = true, default-features = false, features = [
+    "deflate-flate2-zlib-rs",
 ] }
 
 [features]
@@ -81,7 +86,7 @@ zip = ["dep:zip"]
 cli = ["zip"]
 
 [dev-dependencies]
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [[bin]]
 name = "cim"

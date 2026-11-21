@@ -600,15 +600,21 @@ fn an_archive_is_charged_its_decompressed_bytes_whatever_it_declares() {
     }
     let lying = dir.join("lying.zip");
     std::fs::write(&lying, bytes).unwrap();
+    // zip itself refuses an entry that inflates past its declared size, before the budget
+    // is reached; either way the lie buys nothing, and it is reported as what it is — a
+    // broken archive, naming the entry — rather than as malformed XML.
     let mut ds = Dataset::new(SCHEMA);
     let err = ds
         .load_file(&lying, &options)
-        .expect_err("a declared kilobyte that inflates to 64 MiB is still 64 MiB");
-    let (_, read) = too_large(&err);
-    assert_eq!(
-        read,
-        (1 << 20) + 1,
-        "charged what it produced, not what it declared"
+        .expect_err("a declared kilobyte that inflates to 64 MiB is refused");
+    match &err {
+        cim_kit::Error::InputTooLarge { read, .. } => assert_eq!(*read, (1 << 20) + 1),
+        cim_kit::Error::Zip(m) => assert!(m.contains("EQ.xml") && m.contains("declared"), "{m}"),
+        other => panic!("expected the budget or the archive to refuse it, got {other:?}"),
+    }
+    assert!(
+        ds.len() <= 1,
+        "nothing past the declared kilobyte was taken as model"
     );
 }
 

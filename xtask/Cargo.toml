@@ -10,5 +10,5 @@ license.workspace = true
 quick-xml.workspace = true
 anyhow.workspace = true
 ureq = { version = "3.4.0", default-features = false, features = ["rustls"] }
-zip = { version = "7.2.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 sha2 = "0.11.0"
