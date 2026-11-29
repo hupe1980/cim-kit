@@ -141,5 +141,6 @@ builds `cim` for Linux x86_64 and arm64, macOS arm64 and Windows x86_64, each wi
 Only then does it publish, then the GitHub release, then the Homebrew formula. Publishing is
 irreversible; `workflow_dispatch` runs everything except the publish steps.
 
-Secrets: `CARGO_REGISTRY_TOKEN` (environment `crates-io`), `HOMEBREW_APP_ID` and
+crates.io publishing is trusted publishing: no stored token, an OIDC exchange for this
+repository, `release.yml` and the environment `crates-io`. Secrets: `HOMEBREW_APP_ID` and
 `HOMEBREW_APP_PRIVATE_KEY` (environment `homebrew`, a GitHub App installed on the tap only).
