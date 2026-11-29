@@ -2,7 +2,7 @@
 # `cim` is taken on crates.io; the library keeps Cargo's default name `cim_kit` so the
 # import matches the package. Published as `cim-rs` up to 0.3.
 name = "cim-kit"
-version = "0.5.0"
+version = "0.5.1"
 description = "IEC CIM/CGMES for power systems: CIM/XML I/O that reproduces the file set, profile-aware validation, typed RDF export"
 keywords = ["cim", "cgmes", "iec61970", "power-systems", "grid"]
 categories = ["science", "parser-implementations", "encoding"]

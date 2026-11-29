@@ -6,9 +6,13 @@ is [SemVer][semver]; before 1.0 the **minor** version is the breaking one.
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/
 
-## [0.5.0] — 2026-11-29
+## [0.5.1] — 2026-11-29
+
+The first release of these changes: `v0.5.0` was tagged but never published.
 
 ### Changed
+
+- Releases publish to crates.io through trusted publishing; no registry token is stored.
 
 - **Breaking: a read succeeds only for a whole, well-formed document**, under either
   strictness. Input that ends early is the new `Error::Truncated` (naming the element left
@@ -136,6 +140,7 @@ Breaking:
 First release: CGMES 3.0 and 2.4.15 from the published RDFS; CIM/XML reader and writer;
 profile-aware validation; typed RDF export; difference models; the `cim` command line.
 
+[0.5.1]: https://github.com/hupe1980/cim-kit/compare/v0.4.1...v0.5.1
 [0.4.1]: https://github.com/hupe1980/cim-kit/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/hupe1980/cim-kit/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/hupe1980/cim-kit/compare/v0.2.0...v0.3.0
