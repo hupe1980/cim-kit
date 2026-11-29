@@ -23,9 +23,11 @@ pub struct LoadReport {
     pub report: Report,
     /// Files loaded, in order, with the header each carried.
     pub files: Vec<(PathBuf, Option<ModelHeader>)>,
-    /// Files that could not be read, each also reported as `CIM0022`.
+    /// Files that could not be read, each also reported as `CIM0022`; an archive entry
+    /// appears as `archive.zip/entry.xml`.
     ///
-    /// Non-empty means the dataset lacks whatever those files held.
+    /// Non-empty means the dataset lacks whatever those files held: a read applies a
+    /// whole document or nothing.
     pub failed: Vec<PathBuf>,
     pub objects_read: usize,
 }
@@ -61,7 +63,8 @@ impl Dataset {
     /// [`Error::InputTooLarge`](crate::Error::InputTooLarge) under either strictness once
     /// the budget is spent; the dataset is then partial and must be discarded. Under
     /// [`Strictness::Strict`], the first file that cannot be read. Otherwise an unreadable
-    /// file is reported as `CIM0022` and listed in [`LoadReport::failed`].
+    /// file or archive entry is reported as `CIM0022`, listed in [`LoadReport::failed`],
+    /// and contributes nothing: each document is applied whole or not at all.
     pub fn load_files<I, P>(&mut self, paths: I, options: &ReadOptions) -> Result<LoadReport>
     where
         I: IntoIterator<Item = P>,
@@ -76,18 +79,18 @@ impl Dataset {
                 Ok(one) => {
                     out.report.extend(one.report);
                     out.files.extend(one.files);
+                    out.failed.extend(one.failed);
                     out.objects_read += one.objects_read;
                 }
                 // Except the budget: a partial model must not pass as a success.
                 Err(e) if options.strictness == Strictness::Lenient && !budget.tripped() => {
                     out.failed.push(path.to_path_buf());
-                    out.report.push(
-                        Diagnostic::error(Rule::UnreadableFile, e.to_string()).with_source(
-                            path.file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| path.display().to_string()),
-                        ),
-                    );
+                    out.report.push(unreadable(
+                        &e,
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string()),
+                    ));
                 }
                 Err(e) => return Err(e),
             }
@@ -117,7 +120,7 @@ impl Dataset {
             }
             #[cfg(not(feature = "zip"))]
             {
-                return Err(crate::error::Error::NotCimXml(format!(
+                return Err(crate::error::Error::not_cim(format!(
                     "{} is a zip archive; enable the `zip` feature to read it",
                     path.display()
                 )));
@@ -867,22 +870,34 @@ impl Dataset {
         names.sort();
 
         for name in names {
-            let entry = archive
-                .by_name(&name)
-                .map_err(|e| Error::Zip(format!("{name}: {e}")))?;
             // Decompressed bytes are metered as parsed; the archive's size fields are not
             // trusted. An I/O failure inside an entry is reported as a zip error, named.
-            let outcome = read_into_within(
-                self,
-                BufReader::with_capacity(1 << 16, entry),
-                Some(&name),
-                options,
-                budget,
-            )
-            .map_err(|e| match e {
-                Error::Io(io) => Error::Zip(format!("{}: {name}: {io}", path.display())),
-                other => other,
-            })?;
+            let read = archive
+                .by_name(&name)
+                .map_err(|e| Error::Zip(format!("{name}: {e}")))
+                .and_then(|entry| {
+                    read_into_within(
+                        self,
+                        BufReader::with_capacity(1 << 16, entry),
+                        Some(&name),
+                        options,
+                        budget,
+                    )
+                })
+                .map_err(|e| match e {
+                    Error::Io(io) => Error::Zip(format!("{}: {name}: {io}", path.display())),
+                    other => other,
+                });
+            let outcome = match read {
+                Ok(outcome) => outcome,
+                // An entry is a file of the set: lenient reports it and reads the rest.
+                Err(e) if options.strictness == Strictness::Lenient && !budget.tripped() => {
+                    out.failed.push(path.join(&name));
+                    out.report.push(unreadable(&e, name));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             out.report.extend(outcome.report);
             out.objects_read += outcome.objects_read;
             out.files
@@ -921,6 +936,15 @@ impl Dataset {
         }
         zw.finish().map_err(|e| Error::Zip(e.to_string()))?;
         Ok(written)
+    }
+}
+
+/// The `CIM0022` finding for a file a lenient load could not read.
+fn unreadable(e: &crate::error::Error, source: String) -> Diagnostic {
+    let d = Diagnostic::error(Rule::UnreadableFile, e.detail()).with_source(source);
+    match e.position() {
+        Some(at) => d.with_position(at),
+        None => d,
     }
 }
 

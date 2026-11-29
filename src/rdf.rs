@@ -161,7 +161,7 @@ pub fn write<W: Write>(dataset: &Dataset, out: W, options: &RdfOptions) -> Resul
 pub fn to_string(dataset: &Dataset, options: &RdfOptions) -> Result<String> {
     let mut buf = Vec::new();
     write(dataset, &mut buf, options)?;
-    String::from_utf8(buf).map_err(|e| Error::NotCimXml(e.to_string()))
+    String::from_utf8(buf).map_err(|e| Error::not_cim(e.to_string()))
 }
 
 /// Whether a file's header belongs in a graph restricted to `profiles`.

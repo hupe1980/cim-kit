@@ -14,10 +14,35 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[non_exhaustive]
 pub enum Error {
     Io(std::io::Error),
-    /// The document is not well-formed XML.
-    Xml(String),
-    /// The document is well-formed XML but not a CIM/XML document.
-    NotCimXml(String),
+    /// The document is not well-formed XML: an end tag that does not match, a second
+    /// document element, text outside it, a broken attribute.
+    Xml {
+        message: String,
+        /// The document being read: a file name or an archive entry.
+        source: Option<String>,
+        /// Byte offset of the offending markup.
+        position: Option<u64>,
+    },
+    /// The input ended before the document did — typically an interrupted transfer.
+    ///
+    /// Distinct from [`Error::Xml`] so a pipeline can fetch the file again rather than
+    /// reject its producer.
+    Truncated {
+        /// The innermost element still open, as written (`cim:ACLineSegment`).
+        open: Option<String>,
+        source: Option<String>,
+        /// Byte offset where the unfinished construct starts: the open element's `<`, or
+        /// the `<` or `&` of markup the input cut through.
+        position: u64,
+    },
+    /// The document is well-formed XML but not a CIM/XML document (or, under
+    /// [`Strictness::Strict`](crate::reader::Strictness::Strict), names something the
+    /// schema does not define).
+    NotCimXml {
+        message: String,
+        source: Option<String>,
+        position: Option<u64>,
+    },
     /// A reference could not be resolved and the link policy is strict.
     DanglingReference {
         object: String,
@@ -60,12 +85,124 @@ pub enum Error {
     },
 }
 
+impl Error {
+    /// The byte offset in the source document this error concerns, when it has one.
+    pub fn position(&self) -> Option<u64> {
+        match self {
+            Error::Xml { position, .. } | Error::NotCimXml { position, .. } => *position,
+            Error::Truncated { position, .. } => Some(*position),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn xml(message: impl Into<String>) -> Error {
+        Error::Xml {
+            message: message.into(),
+            source: None,
+            position: None,
+        }
+    }
+
+    pub(crate) fn not_cim(message: impl Into<String>) -> Error {
+        Error::NotCimXml {
+            message: message.into(),
+            source: None,
+            position: None,
+        }
+    }
+
+    /// Fill in where a document error happened, keeping what is already known.
+    pub(crate) fn locate(mut self, at_source: Option<&str>, at: u64) -> Error {
+        if let Error::Xml {
+            source, position, ..
+        }
+        | Error::NotCimXml {
+            source, position, ..
+        } = &mut self
+        {
+            position.get_or_insert(at);
+            if source.is_none() {
+                *source = at_source.map(str::to_owned);
+            }
+        }
+        if let Error::Truncated { source, .. } = &mut self
+            && source.is_none()
+        {
+            *source = at_source.map(str::to_owned);
+        }
+        self
+    }
+
+    /// What went wrong, without the source and position, for a [`Diagnostic`] that
+    /// carries both as fields.
+    pub(crate) fn detail(&self) -> String {
+        match self {
+            Error::Xml { message, .. } => format!("malformed XML: {message}"),
+            Error::NotCimXml { message, .. } => format!("not a CIM/XML document: {message}"),
+            Error::Truncated { open, .. } => match open {
+                Some(open) => format!("truncated: the input ends inside <{open}>"),
+                None => "truncated: the input ends inside markup".to_owned(),
+            },
+            other => other.to_string(),
+        }
+    }
+}
+
+/// ` in EQ.xml at byte 120`, from whatever is known.
+fn write_location(
+    f: &mut fmt::Formatter<'_>,
+    source: Option<&str>,
+    position: Option<u64>,
+) -> fmt::Result {
+    if let Some(s) = source {
+        write!(f, " in {s}")?;
+    }
+    if let Some(p) = position {
+        write!(f, " at byte {p}")?;
+    }
+    Ok(())
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Io(e) => write!(f, "i/o error: {e}"),
-            Error::Xml(m) => write!(f, "malformed XML: {m}"),
-            Error::NotCimXml(m) => write!(f, "not a CIM/XML document: {m}"),
+            Error::Xml {
+                message,
+                source,
+                position,
+            } => {
+                f.write_str("malformed XML")?;
+                write_location(f, source.as_deref(), *position)?;
+                write!(f, ": {message}")
+            }
+            Error::NotCimXml {
+                message,
+                source,
+                position,
+            } => {
+                f.write_str("not a CIM/XML document")?;
+                write_location(f, source.as_deref(), *position)?;
+                write!(f, ": {message}")
+            }
+            Error::Truncated {
+                open,
+                source,
+                position,
+            } => {
+                f.write_str("truncated document")?;
+                if let Some(s) = source {
+                    write!(f, " {s}")?;
+                }
+                match open {
+                    Some(open) => write!(
+                        f,
+                        ": the input ends inside <{open}>, unfinished from byte {position}"
+                    )?,
+                    None => write!(f, ": the input ends inside markup at byte {position}")?,
+                }
+                f.write_str("; was the transfer interrupted?")
+            }
             Error::DanglingReference {
                 object,
                 attribute,
@@ -151,15 +288,9 @@ impl From<std::io::Error> for Error {
     }
 }
 
-impl From<quick_xml::Error> for Error {
-    fn from(e: quick_xml::Error) -> Error {
-        Error::Xml(e.to_string())
-    }
-}
-
 impl From<quick_xml::events::attributes::AttrError> for Error {
     fn from(e: quick_xml::events::attributes::AttrError) -> Error {
-        Error::Xml(e.to_string())
+        Error::xml(e.to_string())
     }
 }
 
@@ -226,7 +357,8 @@ rules! {
     DanglingReference => "CIM0006",
     /// A required attribute is missing.
     MissingRequired => "CIM0007",
-    /// An attribute occurs more often than its multiplicity permits.
+    /// An attribute occurs more often than its multiplicity permits; from the reader, a
+    /// single-valued one given again with the same value.
     CardinalityExceeded => "CIM0008",
     /// A reference points at an object of the wrong class.
     WrongReferenceTarget => "CIM0009",
@@ -250,9 +382,11 @@ rules! {
     DatatypeMismatch => "CIM0016",
     /// An attribute the schema pins with `cims:isFixed` carries a different value.
     FixedValueMismatch => "CIM0017",
-    /// Two loaded files gave different values for one single-valued attribute.
+    /// One single-valued attribute was given two different values.
     ///
-    /// Merging keeps one value and discards the other; see [`Dataset::merge_conflicts`].
+    /// By two loaded files: merging keeps the later and discards the other; see
+    /// [`Dataset::merge_conflicts`]. Twice in one element: the reader keeps the later and
+    /// reports an error with [`Diagnostic::related_position`] at the first.
     ///
     /// [`Dataset::merge_conflicts`]: crate::Dataset::merge_conflicts
     ConflictingValue => "CIM0018",
@@ -262,7 +396,7 @@ rules! {
     /// reference, so it cannot be written at all. The reader strips such characters and
     /// reports them; validation also flags values set through the API.
     IllegalXmlCharacter => "CIM0019",
-    /// A file in the model set could not be read at all.
+    /// A file or archive entry in the model set could not be read; it contributes nothing.
     ///
     /// Under [`Strictness::Lenient`](crate::reader::Strictness::Lenient) the load records
     /// this and reads the remaining files; under `Strict` it is an [`Error`].
@@ -305,7 +439,11 @@ pub struct Diagnostic {
     /// Byte offset in the source document, when the finding came from parsing.
     ///
     /// An offset, not a line, because the reader streams; [`line_and_column`] converts.
+    /// The reader records the start of the element concerned: its `<`.
     pub position: Option<u64>,
+    /// Byte offset of an earlier occurrence the finding refers to, such as the first of
+    /// two conflicting values.
+    pub related_position: Option<u64>,
     pub message: String,
 }
 
@@ -333,6 +471,7 @@ impl Diagnostic {
             attribute: None,
             source: None,
             position: None,
+            related_position: None,
             message: message.into(),
         }
     }
@@ -368,6 +507,11 @@ impl Diagnostic {
         self.position = Some(position);
         self
     }
+    /// Record the byte offset of an earlier occurrence the finding refers to.
+    pub fn with_related_position(mut self, position: u64) -> Diagnostic {
+        self.related_position = Some(position);
+        self
+    }
 }
 
 impl fmt::Display for Diagnostic {
@@ -375,10 +519,11 @@ impl fmt::Display for Diagnostic {
         write!(f, "{}[{}]", self.severity, self.rule.code())?;
         if let Some(src) = &self.source {
             write!(f, " {src}")?;
-            if let Some(pos) = self.position {
-                // `@` rather than `:` so the number is not mistaken for a line.
-                write!(f, "@{pos}")?;
-            }
+        }
+        if let Some(pos) = self.position {
+            // `@` rather than `:` so the number is not mistaken for a line.
+            let gap = if self.source.is_some() { "" } else { " " };
+            write!(f, "{gap}@{pos}")?;
         }
         write!(f, ": {}", self.message)?;
         if let Some(class) = self.class {
@@ -536,5 +681,32 @@ mod tests {
         assert!(s.contains("error[CIM0007]"), "{s}");
         assert!(s.contains("EQ.xml@1234"), "{s}");
         assert!(s.contains("[ACLineSegment abc]"), "{s}");
+
+        // A read given no source name still says where.
+        let d = Diagnostic::warning(Rule::Structure, "x").with_position(7);
+        assert_eq!(d.to_string(), "warning[CIM0015] @7: x");
+    }
+
+    #[test]
+    fn document_errors_say_where() {
+        let e = Error::xml("expected `</rdf:RDF>`").locate(Some("EQ.xml"), 120);
+        assert_eq!(e.position(), Some(120));
+        assert_eq!(
+            e.to_string(),
+            "malformed XML in EQ.xml at byte 120: expected `</rdf:RDF>`"
+        );
+        // A position already known is kept.
+        let e = Error::xml("x").locate(None, 5).locate(Some("a"), 9);
+        assert_eq!(e.position(), Some(5));
+        let t = Error::Truncated {
+            open: Some("cim:Terminal".into()),
+            source: None,
+            position: 40,
+        };
+        assert_eq!(t.position(), Some(40));
+        assert!(
+            t.to_string()
+                .contains("inside <cim:Terminal>, unfinished from byte 40")
+        );
     }
 }

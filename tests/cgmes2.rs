@@ -235,6 +235,10 @@ fn every_complete_2_4_15_archive_reads_cleanly() {
                     findings.push(format!("{name}: {d}"));
                 }
                 warnings += r.report.count(Severity::Warning);
+                // No published file gives a single-valued property twice in one element.
+                for d in r.report.by_rule(cim_kit::Rule::CardinalityExceeded).take(2) {
+                    findings.push(format!("{name}: {d}"));
+                }
             }
             Err(e) => findings.push(format!("{}: LOAD ERROR {e}", archive.display())),
         }

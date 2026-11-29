@@ -187,20 +187,64 @@ fn pathological_documents_do_not_panic() {
 }
 
 #[test]
-fn truncation_at_every_byte_boundary_does_not_panic() {
+fn every_truncation_is_refused_and_leaves_the_dataset_as_it_was() {
     // Truncation is the failure mode of a stream that dies mid-transfer, and it reaches
-    // every parser state in turn.
+    // every parser state in turn. The document ends at `>`, so no proper prefix is a
+    // complete document, and none may read: a partial model must never pass as one.
     let bytes = VALID.as_bytes();
-    let mut readable = 0;
-    for cut in 0..bytes.len() {
-        readable += exercise(&bytes[..cut]);
+    let root = VALID.find("<rdf:RDF").unwrap();
+    // The dataset already holds a model; a failed read must not touch it.
+    let base = TERMINAL_ONLY.as_bytes();
+    for options in [ReadOptions::lenient(), ReadOptions::strict()] {
+        let mut ds = Dataset::new(SCHEMA);
+        read_into(&mut ds, base, Some("base.xml"), &options).unwrap();
+        let before = fingerprint(&ds);
+        for cut in 0..bytes.len() {
+            let err = read_into(&mut ds, &bytes[..cut], Some("cut.xml"), &options)
+                .expect_err("a truncated document was read as complete");
+            if cut > root {
+                assert!(
+                    matches!(err, cim_kit::Error::Truncated { .. }),
+                    "cut at {cut}: {err}"
+                );
+            }
+            assert_eq!(
+                fingerprint(&ds),
+                before,
+                "cut at {cut} left something behind"
+            );
+        }
+        // And the whole document still reads.
+        read_into(&mut ds, bytes, Some("cut.xml"), &options).unwrap();
+        assert_eq!(ds.headers().len(), 2);
     }
-    // Truncation inside the body still yields a readable prefix under lenient rules, so
-    // the downstream assertions really do run rather than every case erroring out.
-    assert!(
-        readable > 50,
-        "only {readable} truncations parsed; the campaign is not reaching the model"
+}
+
+/// A small model to read truncations into.
+const TERMINAL_ONLY: &str = r##"<rdf:RDF xmlns:cim="http://iec.ch/TC57/CIM100#"
+         xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <cim:Terminal rdf:ID="_44444444-4444-4444-8444-444444444444">
+    <cim:IdentifiedObject.name>T1</cim:IdentifiedObject.name>
+  </cim:Terminal>
+</rdf:RDF>"##;
+
+/// Everything a read can change about a dataset, compared as text.
+fn fingerprint(ds: &Dataset) -> String {
+    let mut out = format!(
+        "{} objects, {} headers, {} differences, {} conflicts\n",
+        ds.len(),
+        ds.headers().len(),
+        ds.differences().len(),
+        ds.merge_conflicts().len()
     );
+    for (_, o) in ds.iter() {
+        out.push_str(&format!(
+            "{} {:?}\n",
+            o.mrid(),
+            o.values().collect::<Vec<_>>()
+        ));
+    }
+    out
 }
 
 #[test]
@@ -490,9 +534,9 @@ fn too_large(e: &cim_kit::Error) -> (u64, u64) {
 
 /// The default is a number the documentation states, so it is a number a test asserts.
 #[test]
-fn the_default_budget_is_two_gibibytes() {
-    assert_eq!(ReadOptions::default().max_input_bytes, 2 << 30);
-    assert_eq!(ReadOptions::strict().max_input_bytes, 2 << 30);
+fn the_default_budget_is_eight_gibibytes() {
+    assert_eq!(ReadOptions::default().max_input_bytes, 8 << 30);
+    assert_eq!(ReadOptions::strict().max_input_bytes, 8 << 30);
 }
 
 #[test]
@@ -603,19 +647,32 @@ fn an_archive_is_charged_its_decompressed_bytes_whatever_it_declares() {
     // zip itself refuses an entry that inflates past its declared size, before the budget
     // is reached; either way the lie buys nothing, and it is reported as what it is — a
     // broken archive, naming the entry — rather than as malformed XML.
+    // Lenient, the entry is one unreadable file of the set: reported, named, and nothing
+    // of it in the model.
+    let mut ds = Dataset::new(SCHEMA);
+    let load = ds.load_file(&lying, &options).unwrap();
+    let d = load
+        .report
+        .by_rule(cim_kit::Rule::UnreadableFile)
+        .next()
+        .expect("reported");
+    assert!(
+        d.message.contains("EQ.xml") && d.message.contains("declared"),
+        "{d}"
+    );
+    assert_eq!(load.failed, [lying.join("EQ.xml")]);
+    assert_eq!(ds.len(), 0, "nothing of a refused entry was taken as model");
+    // Strict, the load fails.
     let mut ds = Dataset::new(SCHEMA);
     let err = ds
-        .load_file(&lying, &options)
+        .load_file(&lying, &ReadOptions::strict().with_max_input_bytes(1 << 20))
         .expect_err("a declared kilobyte that inflates to 64 MiB is refused");
     match &err {
         cim_kit::Error::InputTooLarge { read, .. } => assert_eq!(*read, (1 << 20) + 1),
         cim_kit::Error::Zip(m) => assert!(m.contains("EQ.xml") && m.contains("declared"), "{m}"),
         other => panic!("expected the budget or the archive to refuse it, got {other:?}"),
     }
-    assert!(
-        ds.len() <= 1,
-        "nothing past the declared kilobyte was taken as model"
-    );
+    assert_eq!(ds.len(), 0);
 }
 
 /// Sniffing reads the first MiB and no more: `detect_vintage` sniffs every file of a set

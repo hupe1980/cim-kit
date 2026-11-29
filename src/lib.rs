@@ -88,10 +88,13 @@ for d in ds.validate().iter() {
 //! * [`validate()`] performs the structural checks the RDFS justifies: cardinality, value
 //!   datatypes, fixed values, reference targets, profile membership, identifier form.
 //!   ENTSO-E's SHACL rules are out of scope: export with [`rdf`] and use a SHACL engine.
+//! * A read succeeds only for a whole, well-formed document — truncated input is
+//!   [`Error::Truncated`], broken XML [`Error::Xml`] — and a read that fails leaves the
+//!   dataset as it was.
 //! * Reading is tolerant by default ([`ReadOptions::lenient`]); every deviation becomes a
 //!   [`Diagnostic`] with a stable rule code (`CIM0001`–`CIM0022`) and, from parsing, a
 //!   byte offset ([`line_and_column`] turns it into a line). [`ReadOptions::max_diagnostics`]
-//!   bounds the report, and [`ReadOptions::max_input_bytes`] (2 GiB by default) the input.
+//!   bounds the report, and [`ReadOptions::max_input_bytes`] (8 GiB by default) the input.
 //! * Identifiers are compared by the UUID they denote, not by spelling
 //!   (a hyphenless `_1fa19c281c8f…` and its hyphenated form, or an absolute IRI, are one
 //!   object); the spelling is kept for re-export. See [`MridForm`].

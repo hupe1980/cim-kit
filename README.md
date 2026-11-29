@@ -82,8 +82,11 @@ Each point is enforced by a test against the published conformity models.
   compares numbers.
 * **Compounds are values.** Nested `StreetAddress` and similar are read as structures.
 * **The vintage is detected from the namespace.** A mismatch is reported (`CIM0021`).
-* **Lenient reading reports what it tolerated**, in a bounded report.
-* **Input is bounded.** 2 GiB per load by default, archives counted decompressed;
+* **A read succeeds only for a whole, well-formed document.** Truncated or broken XML is an
+  error under either strictness, and a failed read changes nothing.
+* **Lenient reading reports what it tolerated**, in a bounded report. A property given twice
+  in one element is reported (`CIM0018`), with both positions.
+* **Input is bounded.** 8 GiB per load by default, archives counted decompressed;
   `--max-input` raises it. Entities are never expanded or fetched.
 * **Unrepresentable values are refused.** Characters XML 1.0 cannot hold and non-`NCName`
   `rdf:ID`s are reported (`CIM0019`, `CIM0020`) and never written.

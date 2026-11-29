@@ -60,12 +60,13 @@ Rust option, with a struct per class over a quad store and SHACL/SPARQL built in
 <div class="card">
 <h3>A model is a set of files</h3>
 <p>Equipment and Steady State Hypothesis describe the same <code>SynchronousMachine</code>
-under one identifier. Objects merge by mRID; load order does not matter.</p>
+under one identifier. Objects merge by mRID, whatever its spelling; load order does not
+matter.</p>
 </div>
 <div class="card">
-<h3>An identifier is a UUID</h3>
-<p>Hyphenless and absolute-IRI spellings resolve to the same object, so nothing splits in
-two or loses its name in RDF.</p>
+<h3>A read is whole or nothing</h3>
+<p>A truncated transfer or broken XML is an error, never a partial model, and a property
+given twice is reported with both positions.</p>
 </div>
 <div class="card">
 <h3>Provenance decides the export</h3>

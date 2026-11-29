@@ -40,7 +40,7 @@ loaded into **one** model.
 | `--ntriples` | Write N-Triples rather than Turtle |
 | `--merged` | `rdf` writes one graph for the whole model, not one per profile |
 | `--strict` | Fail on anything the schema does not define |
-| `--max-input SIZE` | Stop reading after `SIZE` bytes, archives counted decompressed (default `2GiB`; `512MB`, `8GiB`, `unlimited`) |
+| `--max-input SIZE` | Stop reading after `SIZE` bytes, archives counted decompressed (default `8GiB`; `512MB`, `16GiB`, `unlimited`) |
 | `--limit N` | How many findings to list (default 20; `0` for all) |
 | `-q`, `--quiet` | Less chatter |
 | `-h`, `--help` | Usage |
@@ -57,7 +57,7 @@ loaded into **one** model.
 An input over the budget writes nothing and says what to try:
 
 ```text
-cim: input exceeds the 2GiB input budget (2GiB read while reading EQ.xml); rerun with --max-input 8GiB, or --max-input unlimited
+cim: input exceeds the 8GiB input budget (8GiB read while reading EQ.xml); rerun with --max-input 32GiB, or --max-input unlimited
 ```
 
 `cim validate` works directly as a CI gate:

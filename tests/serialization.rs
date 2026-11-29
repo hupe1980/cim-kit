@@ -225,7 +225,7 @@ fn strict_mode_refuses_what_the_schema_does_not_define() {
     let mut ds = Dataset::new(SCHEMA);
     let err = read_into(&mut ds, src.as_bytes(), None, &ReadOptions::strict()).unwrap_err();
     assert!(
-        matches!(err, cim_kit::Error::NotCimXml(_)),
+        matches!(err, cim_kit::Error::NotCimXml { .. }),
         "expected a schema error, got {err:?}"
     );
 }
@@ -563,7 +563,7 @@ fn a_document_without_an_rdf_root_is_rejected() {
         &ReadOptions::lenient(),
     )
     .unwrap_err();
-    assert!(matches!(err, cim_kit::Error::NotCimXml(_)), "{err:?}");
+    assert!(matches!(err, cim_kit::Error::NotCimXml { .. }), "{err:?}");
 }
 
 #[test]
@@ -571,12 +571,21 @@ fn malformed_xml_is_an_error_not_a_panic() {
     let mut ds = Dataset::new(SCHEMA);
     let err = read_into(
         &mut ds,
+        b"<rdf:RDF><a></b></rdf:RDF>".as_slice(),
+        None,
+        &ReadOptions::lenient(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, cim_kit::Error::Xml { .. }), "{err:?}");
+    // Input that stops inside a tag is not malformed but incomplete.
+    let err = read_into(
+        &mut ds,
         b"<rdf:RDF><unclosed".as_slice(),
         None,
         &ReadOptions::lenient(),
     )
     .unwrap_err();
-    assert!(matches!(err, cim_kit::Error::Xml(_)), "{err:?}");
+    assert!(matches!(err, cim_kit::Error::Truncated { .. }), "{err:?}");
 }
 
 #[test]
@@ -1222,6 +1231,282 @@ fn diagnostics_carry_a_position_that_maps_back_to_a_line() {
     );
     // The rendered form makes the offset visible without pretending it is a line.
     assert!(d.to_string().contains(&format!("test.xml@{pos}")), "{d}");
+}
+
+#[test]
+fn diagnostics_point_at_the_start_of_their_element() {
+    let src = doc(&format!(
+        r##"  <cim:ACLineSegment rdf:ID="_{A}">
+    <cim:ACLineSegment.r>not a number</cim:ACLineSegment.r>
+  </cim:ACLineSegment>"##
+    ));
+    let (_, report) = read(&src);
+    let d = report.by_rule(Rule::InvalidValue).next().unwrap();
+    let pos = d.position.unwrap() as usize;
+    assert!(src[pos..].starts_with("<cim:ACLineSegment.r>"), "{d}");
+
+    // Read with no source name, the position is still shown.
+    let mut ds = Dataset::new(SCHEMA);
+    let outcome = read_into(&mut ds, src.as_bytes(), None, &ReadOptions::lenient()).unwrap();
+    let d = outcome.report.by_rule(Rule::InvalidValue).next().unwrap();
+    assert!(d.to_string().contains(&format!(" @{pos}:")), "{d}");
+}
+
+// ---------------------------------------------------------------------------
+// A read succeeds only for the whole document
+// ---------------------------------------------------------------------------
+
+/// One object giving `ACLineSegment.r` twice.
+const REPEATED: &str = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:cim="http://iec.ch/TC57/CIM100#">
+  <cim:ACLineSegment rdf:ID="_11111111-1111-4111-8111-111111111111">
+    <cim:ACLineSegment.r>1</cim:ACLineSegment.r>
+    <cim:ACLineSegment.r>2</cim:ACLineSegment.r>
+  </cim:ACLineSegment>
+</rdf:RDF>"#;
+
+fn read_err(src: &str, options: &ReadOptions) -> cim_kit::Error {
+    let mut ds = Dataset::new(SCHEMA);
+    let err =
+        read_into(&mut ds, src.as_bytes(), Some("eq.xml"), options).expect_err("read as complete");
+    assert_eq!(ds.len(), 0, "a failed read left objects behind");
+    assert!(ds.headers().is_empty(), "a failed read left a header slot");
+    err
+}
+
+#[test]
+fn a_document_missing_its_root_end_tag_is_truncated() {
+    let src = REPEATED.strip_suffix("</rdf:RDF>").unwrap();
+    for options in [ReadOptions::lenient(), ReadOptions::strict()] {
+        match read_err(src, &options) {
+            cim_kit::Error::Truncated {
+                open,
+                source,
+                position,
+            } => {
+                assert_eq!(open.as_deref(), Some("rdf:RDF"));
+                assert_eq!(source.as_deref(), Some("eq.xml"));
+                assert_eq!(position, 0, "rdf:RDF opens at byte 0");
+            }
+            other => panic!("expected Truncated, got {other}"),
+        }
+    }
+    // Cut inside an object, the innermost open element is named.
+    let cut = REPEATED.find("<cim:ACLineSegment.r>2").unwrap();
+    let err = read_err(&REPEATED[..cut], &ReadOptions::lenient());
+    assert!(
+        matches!(&err, cim_kit::Error::Truncated { open: Some(o), position, .. }
+            if o == "cim:ACLineSegment" && *position == REPEATED.find("<cim:ACLineSegment ").unwrap() as u64),
+        "{err}"
+    );
+    // Cut inside a tag: truncated too, at the tag.
+    let cut = REPEATED.find("rdf:ID=").unwrap() + 4;
+    let err = read_err(&REPEATED[..cut], &ReadOptions::lenient());
+    assert!(matches!(err, cim_kit::Error::Truncated { .. }), "{err}");
+    assert_eq!(
+        err.position(),
+        Some(REPEATED.find("<cim:ACLineSegment ").unwrap() as u64)
+    );
+}
+
+#[test]
+fn a_mismatched_end_tag_is_malformed_xml_at_its_position() {
+    let src = REPEATED.replace("</rdf:RDF>", "</rdf:wrong>");
+    for options in [ReadOptions::lenient(), ReadOptions::strict()] {
+        let err = read_err(&src, &options);
+        assert!(matches!(err, cim_kit::Error::Xml { .. }), "{err}");
+        assert_eq!(
+            err.position(),
+            Some(src.find("</rdf:wrong>").unwrap() as u64)
+        );
+        assert!(err.to_string().contains("eq.xml"), "{err}");
+    }
+}
+
+#[test]
+fn a_bare_ampersand_is_malformed_and_a_cut_reference_is_truncated() {
+    let head = "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><a>";
+    let err = read_err(
+        &format!("{head}x & y</a></rdf:RDF>"),
+        &ReadOptions::lenient(),
+    );
+    assert!(matches!(err, cim_kit::Error::Xml { .. }), "{err}");
+    assert!(err.to_string().contains("&amp;"), "{err}");
+    let err = read_err(&format!("{head}&am"), &ReadOptions::lenient());
+    assert!(matches!(err, cim_kit::Error::Truncated { .. }), "{err}");
+}
+
+#[test]
+fn only_one_document_element_and_nothing_but_markup_around_it() {
+    for (tail, ok) in [
+        ("\n<!-- trailer -->\n<?pi x?>\n", true),
+        ("\n<rdf:RDF/>", false),
+        ("\ntrailing text", false),
+    ] {
+        let src = format!("{REPEATED}{tail}");
+        let mut ds = Dataset::new(SCHEMA);
+        let read = read_into(&mut ds, src.as_bytes(), None, &ReadOptions::lenient());
+        assert_eq!(read.is_ok(), ok, "{tail:?}: {read:?}");
+        if !ok {
+            assert!(matches!(read, Err(cim_kit::Error::Xml { .. })));
+            assert_eq!(ds.len(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_name_from_the_document_cannot_drive_the_terminal() {
+    let src = "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><x\u{1b}[2J>";
+    let err = read_err(src, &ReadOptions::lenient());
+    let text = err.to_string();
+    assert!(!text.contains('\u{1b}'), "{text:?}");
+    assert!(text.contains("\\u{1b}[2J"), "{text}");
+}
+
+#[test]
+fn a_lenient_load_holds_nothing_of_a_file_it_could_not_read() {
+    let dir = std::env::temp_dir().join(format!("cim-partial-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = dir.join("a.xml");
+    let cut = dir.join("b.xml");
+    std::fs::write(&good, doc(&format!(r#"  <cim:Terminal rdf:ID="_{A}"/>"#))).unwrap();
+    let broken = doc(&format!(
+        r#"  <cim:Terminal rdf:ID="_{B}"/>
+  <cim:Terminal rdf:ID="_33333333-3333-4333-8333-000000000000">"#
+    ));
+    std::fs::write(&cut, broken.strip_suffix("</rdf:RDF>").unwrap()).unwrap();
+
+    let mut ds = Dataset::new(SCHEMA);
+    let load = ds
+        .load_files([&good, &cut], &ReadOptions::lenient())
+        .unwrap();
+    assert_eq!(load.failed, std::slice::from_ref(&cut));
+    assert_eq!(ds.len(), 1, "the truncated file's first object was kept");
+    assert_eq!(ds.headers().len(), 1);
+    let d = load.report.by_rule(Rule::UnreadableFile).next().unwrap();
+    assert_eq!(d.source.as_deref(), Some("b.xml"));
+    assert!(d.position.is_some(), "{d}");
+    assert!(d.message.starts_with("truncated"), "{d}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The reader's repeat findings in `src`, in order.
+fn repeats(src: &str) -> (Dataset, Vec<cim_kit::Diagnostic>) {
+    let (ds, report) = read(src);
+    let found = report
+        .into_iter()
+        .filter(|d| matches!(d.rule, Rule::ConflictingValue | Rule::CardinalityExceeded))
+        .collect();
+    (ds, found)
+}
+
+#[test]
+fn a_property_given_twice_with_different_values_is_a_conflict() {
+    for options in [ReadOptions::lenient(), ReadOptions::strict()] {
+        let mut ds = Dataset::new(SCHEMA);
+        let outcome = read_into(&mut ds, REPEATED.as_bytes(), Some("eq.xml"), &options).unwrap();
+        let found: Vec<_> = outcome.report.by_rule(Rule::ConflictingValue).collect();
+        assert_eq!(found.len(), 1, "{}", outcome.report);
+        let d = found[0];
+        assert_eq!(d.severity, Severity::Error);
+        assert_eq!(d.attribute, Some("ACLineSegment.r"));
+        assert_eq!(d.class, Some("ACLineSegment"));
+        assert_eq!(
+            d.object.as_ref().unwrap().canonical(),
+            "11111111-1111-4111-8111-111111111111"
+        );
+        let first = REPEATED.find("<cim:ACLineSegment.r>1").unwrap() as u64;
+        let second = REPEATED.find("<cim:ACLineSegment.r>2").unwrap() as u64;
+        assert_eq!(d.related_position, Some(first));
+        assert_eq!(d.position, Some(second));
+        assert!(d.message.contains('1') && d.message.contains('2'), "{d}");
+        // The later value is kept, as merging keeps the later file's.
+        let line = ds.iter().next().unwrap().1;
+        assert_eq!(
+            line.get(attrs::ac_line_segment::r).and_then(Value::as_f64),
+            Some(2.0)
+        );
+    }
+}
+
+#[test]
+fn a_property_repeated_with_the_same_value_is_a_warning() {
+    let (ds, found) = repeats(&REPEATED.replace(">2<", ">1.0<"));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].rule, Rule::CardinalityExceeded);
+    assert_eq!(found[0].severity, Severity::Warning);
+    assert!(found[0].related_position.is_some());
+    assert_eq!(ds.len(), 1);
+}
+
+#[test]
+fn repeats_are_found_in_associations_and_compounds_but_not_in_multi_valued_ones() {
+    // A single-valued association with two targets.
+    let (_, found) = repeats(&doc(&format!(
+        r##"  <cim:Terminal rdf:ID="_{A}">
+    <cim:Terminal.ConductingEquipment rdf:resource="#_{B}"/>
+    <cim:Terminal.ConductingEquipment rdf:resource="#_{A}"/>
+  </cim:Terminal>"##
+    )));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].rule, Rule::ConflictingValue);
+    assert_eq!(found[0].attribute, Some("Terminal.ConductingEquipment"));
+
+    // A compound member given twice, and the compound itself given twice.
+    let (_, found) = repeats(&doc(&format!(
+        r##"  <cim:Location rdf:ID="_{A}">
+    <cim:Location.mainAddress rdf:parseType="Resource">
+      <cim:StreetAddress.postalCode>1000</cim:StreetAddress.postalCode>
+      <cim:StreetAddress.postalCode>2000</cim:StreetAddress.postalCode>
+    </cim:Location.mainAddress>
+    <cim:Location.secondaryAddress rdf:parseType="Resource">
+      <cim:StreetAddress.postalCode>1000</cim:StreetAddress.postalCode>
+    </cim:Location.secondaryAddress>
+  </cim:Location>"##
+    )));
+    // Members of two different compounds are not repeats of each other.
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].attribute, Some("StreetAddress.postalCode"));
+    assert_eq!(found[0].object.as_ref().unwrap().canonical(), A);
+
+    // A string emptied by a second, self-closing occurrence.
+    let (_, found) = repeats(&doc(&format!(
+        r##"  <cim:Terminal rdf:ID="_{A}">
+    <cim:IdentifiedObject.name>T1</cim:IdentifiedObject.name>
+    <cim:IdentifiedObject.name/>
+  </cim:Terminal>"##
+    )));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].rule, Rule::ConflictingValue);
+
+    // A multi-valued association: every value kept, nothing reported.
+    let (ds, found) = repeats(&doc(&format!(
+        r##"  <cim:TopologicalIsland rdf:ID="_{A}">
+    <cim:TopologicalIsland.TopologicalNodes rdf:resource="#_{B}"/>
+    <cim:TopologicalIsland.TopologicalNodes rdf:resource="#_{A}"/>
+    <cim:TopologicalIsland.TopologicalNodes rdf:resource="#_44444444-4444-4444-8444-444444444444"/>
+  </cim:TopologicalIsland>"##
+    )));
+    assert!(found.is_empty(), "{found:?}");
+    let island = ds.iter().next().unwrap().1;
+    assert_eq!(
+        island
+            .all(attrs::topological_island::TopologicalNodes)
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn a_property_repeated_without_end_stays_within_the_report_bound() {
+    let body: String = (0..100_000)
+        .map(|i| format!("    <cim:ACLineSegment.r>{i}</cim:ACLineSegment.r>\n"))
+        .collect();
+    let src = doc(&format!(
+        "  <cim:ACLineSegment rdf:ID=\"_{A}\">\n{body}  </cim:ACLineSegment>"
+    ));
+    let (_, report) = read(&src);
+    assert_eq!(report.len(), ReadOptions::DEFAULT_MAX_DIAGNOSTICS + 1);
 }
 
 // ---------------------------------------------------------------------------

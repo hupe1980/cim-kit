@@ -7,7 +7,8 @@ weight = 30
 ## Reading
 
 The reader is a streaming pull parser over the IEC 61970-552 subset of RDF/XML; it never
-buffers the document.
+buffers the document. **A read succeeds only for a whole, well-formed document**, and
+only then touches the dataset: a read that fails changes nothing.
 
 ```rust,no_run
 use cim_kit::prelude::*;
@@ -29,8 +30,8 @@ fn main() -> cim_kit::Result<()> {
 ### Lenient and strict
 
 `ReadOptions::lenient()` (the default) reports deviations and continues;
-`ReadOptions::strict()` makes anything the schema does not define a hard error. Lenient
-reading tolerates:
+`ReadOptions::strict()` makes anything the schema does not define a hard error. Neither
+tolerates broken XML. Lenient reading tolerates:
 
 | Deviation | What happens |
 |---|---|
@@ -43,6 +44,7 @@ reading tolerates:
 | A comma that could be a decimal mark *or* a thousands separator | Refused rather than guessed at |
 | An unknown class or property | Skipped; flagged `CIM0001` / `CIM0002` |
 | Markup nested inside a value | Skipped with its content; the value stays its own element's text |
+| A single-valued property given twice in one element | The later value is kept; `CIM0018` error if they differ, `CIM0008` warning if equal |
 | An entity other than the five XML predefines, in text or in an attribute | Kept as text and flagged `CIM0003` — never expanded, never fetched |
 
 ### Limits
@@ -51,7 +53,7 @@ The report grows with how broken the input is, so it is capped: 10,000 diagnosti
 default. Past the cap the reader keeps reading, stops recording, and ends the report with a
 line saying so.
 
-The bytes a load accepts are capped too: **2 GiB per load call** by default, counting what
+The bytes a load accepts are capped too: **8 GiB per load call** by default, counting what
 the parser receives — for a zip archive, its *decompressed* entries — across every file and
 entry of the call, whatever sizes an archive declares for itself.
 
@@ -85,19 +87,33 @@ fn describe(report: &cim_kit::Report) {
 }
 ```
 
-`position` is a **byte offset**, not a line number; `cim_kit::line_and_column(&text, offset)`
-converts it.
+`position` is the **byte offset** of the element's `<`, not a line number;
+`cim_kit::line_and_column(&text, offset)` converts it. A finding about a repeat also has
+`related_position`, the first occurrence:
+
+```text
+error[CIM0018] EQ.xml@236: ACLineSegment.r is given twice: 1 at byte 187, then 2; the later is kept
+```
+
+### Broken documents
+
+| Input | Error |
+|---|---|
+| Ends with an element open, or inside a tag — an interrupted transfer | `Error::Truncated`, naming the innermost open element |
+| An end tag that does not match, a second document element, text outside it, a bare `&` | `Error::Xml` |
+
+Both carry `source` and `position` (also `Error::position()`), under either strictness.
 
 ### Unreadable files
 
-Under lenient reading a file that cannot be parsed at all — not XML, truncated, an archive
-that will not open — is reported as `CIM0022` naming the file, listed in
-`LoadReport::failed`, and the rest of the set is read. `--strict` refuses instead. Vintage
-detection asks each input in turn.
+Under lenient reading a file or archive entry that cannot be read — broken XML, truncated,
+an archive that will not open — is reported as `CIM0022` with its name and position,
+listed in `LoadReport::failed`, contributes nothing, and the rest of the set is read.
+`--strict` refuses instead. Vintage detection asks each input in turn.
 
 ```text
 $ cim validate broken-set/
-  error[CIM0022] 20210125T1900Z_1D_ELIA_EQ_001.zip: not a CIM/XML document: no rdf:RDF root element found
+  error[CIM0022] 20210125T1900Z_1D_ELIA_EQ_001.xml@109115: malformed XML: expected `</cim:ConformLoadGroup>`, but `</rdf:RDF>` was found
   warning[CIM0014] 20210125T1900Z_1D_ELIA_SSH_001.xml: model depends on 359ea4dd-… which was not loaded
   …
 ```

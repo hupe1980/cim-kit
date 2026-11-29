@@ -6,7 +6,35 @@ is [SemVer][semver]; before 1.0 the **minor** version is the breaking one.
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/
 
-## [0.4.1] — unreleased
+## [0.5.0] — 2026-11-29
+
+### Changed
+
+- **Breaking: a read succeeds only for a whole, well-formed document**, under either
+  strictness. Input that ends early is the new `Error::Truncated` (naming the element left
+  open); a mismatched end tag, a second document element, text outside it or a bare `&` is
+  `Error::Xml`. 0.4.1 read a cut-off or mis-closed file as success.
+- **Breaking: a failed read changes nothing.** Objects are applied once the document is
+  complete; a lenient load no longer keeps the first objects of a file it lists as failed.
+  An archive entry that cannot be read is now its own `CIM0022`, and the other entries load.
+- **Breaking:** `Error::Xml` and `Error::NotCimXml` are structs with `message`, `source` and
+  `position`; `Error::position()` returns it for any error that has one.
+- **Breaking:** a diagnostic's `position` is the start of its element (the `<`), not the end
+  of its start tag. Shown as `@offset` even when no source was named.
+- The default input budget is 8 GiB: QoCDC's pan-European set is about 2 GiB.
+- `CIM0022` carries the failed file's position.
+
+### Added
+
+- A single-valued property given twice in one element is reported: `CIM0018` error when the
+  values differ, `CIM0008` warning when equal. The later value is kept.
+- `Diagnostic::related_position`: the first occurrence a repeat refers to.
+
+### Fixed
+
+- Element names from a document are written with control characters escaped in errors.
+
+## [0.4.1] — 2026-11-21
 
 ### Added
 

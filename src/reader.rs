@@ -2,7 +2,8 @@
 //!
 //! IEC 61970-552 restricts RDF/XML to a flat `rdf:RDF` root holding a header and objects
 //! whose properties are element text or one `rdf:resource`. A pull parser over that
-//! subset is faster and simpler than a general RDF toolchain and never holds the document.
+//! subset is faster and simpler than a general RDF toolchain and never holds the document
+//! text; it holds the document's objects until the document is complete.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -37,6 +38,8 @@ pub enum Strictness {
     #[default]
     Lenient,
     /// Unknown classes or attributes make the read fail.
+    ///
+    /// Broken XML fails under either setting.
     Strict,
 }
 
@@ -82,11 +85,11 @@ impl ReadOptions {
     /// How many diagnostics one read records before it stops recording.
     pub const DEFAULT_MAX_DIAGNOSTICS: usize = 10_000;
 
-    /// How many bytes one load call accepts by default: 2 GiB.
+    /// How many bytes one load call accepts by default: 8 GiB.
     ///
-    /// About eighteen times the largest model set in the published conformity corpora
-    /// (~112 MiB). Raise it with [`ReadOptions::with_max_input_bytes`].
-    pub const DEFAULT_MAX_INPUT_BYTES: u64 = 2 << 30;
+    /// Four times the largest published model set — QoCDC's pan-European TC4 merge, about
+    /// 2 GiB decompressed. Raise it with [`ReadOptions::with_max_input_bytes`].
+    pub const DEFAULT_MAX_INPUT_BYTES: u64 = 8 << 30;
 
     /// Tolerant defaults, suitable for real-world exchange files.
     pub fn lenient() -> ReadOptions {
@@ -243,6 +246,16 @@ pub struct ReadOutcome {
 }
 
 /// Read a CIM/XML document into `dataset`, merging with what is already loaded.
+///
+/// The document is applied whole once it has been read to its end, so on `Err` the
+/// dataset is unchanged.
+///
+/// # Errors
+///
+/// [`Error::Truncated`] when the input ends before the document does, [`Error::Xml`] when
+/// it is not well-formed, under either strictness; [`Error::NotCimXml`] when it is not
+/// CIM/XML or, strict, names what the schema does not define; [`Error::InputTooLarge`]
+/// past the budget.
 pub fn read_into<R: BufRead>(
     dataset: &mut Dataset,
     input: R,
@@ -308,7 +321,9 @@ pub fn sniff<R: BufRead>(input: R) -> Result<Option<&'static Schema>> {
             // Cut off mid-token by the prefix: not a malformed document, just one whose
             // vocabulary is not declared where every producer declares it.
             Err(_) if reader.get_ref().limit() == 0 => return Ok(None),
-            Err(e) => return Err(Error::Xml(e.to_string())),
+            Err(e) => {
+                return Err(Error::xml(shown(&e.to_string())).locate(None, reader.error_position()));
+            }
         };
         let e = match ev {
             Event::Eof => return Ok(None),
@@ -405,12 +420,17 @@ struct State {
     saw_root: bool,
     header: Option<ModelHeader>,
     difference: Option<DifferenceModel>,
-    objects_read: usize,
-    /// Object under construction.
+    /// Objects read so far, each with where it starts. Held until the document is
+    /// complete, so a read that fails never reaches the dataset.
+    staged: Vec<(Object, u64)>,
+    /// Object under construction, and where its element starts.
     object: Option<Object>,
+    object_start: u64,
+    /// The object's single-valued attributes stored so far, with where each was given.
+    seen: Vec<(AttrId, u64)>,
     /// Compounds under construction, innermost last. Compounds nest: a `StreetAddress`
     /// holds a `StreetDetail`.
-    compounds: Vec<(AttrId, Compound)>,
+    compounds: Vec<Frame>,
     /// Property whose text is being accumulated.
     pending: Option<PendingText>,
     /// Profiles to attribute values to, taken from the header once it closes.
@@ -420,14 +440,53 @@ struct State {
     diff_subject: Option<(Mrid, Option<QualifiedName>, bool)>,
     /// Which statement set of a difference model is being read.
     diff_set: DiffSet,
-    /// This file's slot among the dataset's headers, so an export can put each object
-    /// back in the file it came from.
-    source: Option<usize>,
-    /// Whether the header has been registered with the dataset yet.
-    header_registered: bool,
-    /// Slot claimed for a document that had not named itself yet, to be filled in if it
-    /// turns out to have an `md:FullModel` after all.
-    placeholder_slot: Option<usize>,
+}
+
+/// A compound under construction: the attribute it is the value of, where it starts,
+/// and its single-valued attributes stored so far.
+struct Frame {
+    attr: AttrId,
+    compound: Compound,
+    start: u64,
+    seen: Vec<(AttrId, u64)>,
+}
+
+impl Frame {
+    fn new(attr: AttrId, class: ClassId, start: u64) -> Frame {
+        Frame {
+            attr,
+            compound: Compound::new(class),
+            start,
+            seen: Vec::new(),
+        }
+    }
+}
+
+/// The elements open at the current point, innermost last: their names in one buffer
+/// and where each starts, so a truncated document can say what it was inside.
+#[derive(Default)]
+struct OpenElements {
+    names: String,
+    open: Vec<(usize, u64)>,
+}
+
+impl OpenElements {
+    fn push(&mut self, qname: &str, start: u64) {
+        self.open.push((self.names.len(), start));
+        self.names.push_str(qname);
+    }
+
+    fn pop(&mut self) {
+        if let Some((at, _)) = self.open.pop() {
+            self.names.truncate(at);
+        }
+    }
+
+    /// The innermost open element's name, made safe to print, and where it starts.
+    fn innermost(&self) -> Option<(String, u64)> {
+        let &(at, start) = self.open.last()?;
+        Some((shown(&self.names[at..]).into_owned(), start))
+    }
 }
 
 struct Parser<'a> {
@@ -505,10 +564,10 @@ impl<'a> Parser<'a> {
                 };
                 let value = rewritten
                     .normalized_value(quick_xml::XmlVersion::Explicit1_0)
-                    .map_err(|e| Error::Xml(e.to_string()))?;
+                    .map_err(|e| Error::xml(e.to_string()))?;
                 Ok(Cow::Owned(value.into_owned()))
             }
-            Err(e) => Err(Error::Xml(e.to_string())),
+            Err(e) => Err(Error::xml(e.to_string())),
         }
     }
 
@@ -564,19 +623,19 @@ impl<'a> Parser<'a> {
         resolved
     }
 
-    fn run<R: BufRead>(
-        &mut self,
-        input: R,
-        mut dataset: Option<&mut Dataset>,
-    ) -> Result<ReadOutcome> {
+    fn run<R: BufRead>(&mut self, input: R, dataset: Option<&mut Dataset>) -> Result<ReadOutcome> {
         let mut reader = Reader::from_reader(input);
         reader.config_mut().trim_text(false);
         reader.config_mut().expand_empty_elements = false;
-        reader.config_mut().check_end_names = false;
+        reader.config_mut().check_end_names = true;
 
+        let source = self.source.clone();
         let mut buf = Vec::new();
         let mut ctx = Ctx::Outside;
+        // One entry per open element, so its length is the depth.
         let mut stack: Vec<Ctx> = Vec::with_capacity(8);
+        let mut open = OpenElements::default();
+        let mut root_closed = false;
 
         let mut st = State {
             profile_mask: self.options.assume_profile.map_or(0, |p| p.mask()),
@@ -584,15 +643,38 @@ impl<'a> Parser<'a> {
         };
 
         loop {
-            let ev = reader.read_event_into(&mut buf).map_err(parse_error)?;
+            // Taken before the event: with text untrimmed, exactly the event's first byte.
             let pos = reader.buffer_position();
+            let ev = match reader.read_event_into(&mut buf) {
+                Ok(ev) => ev,
+                Err(e) => {
+                    // Whether the input is spent: quick-xml reports a bare `&` and input
+                    // cut inside a reference alike.
+                    let at_end = reader.get_mut().fill_buf().is_ok_and(<[u8]>::is_empty);
+                    return Err(parse_error(
+                        e,
+                        reader.error_position(),
+                        at_end,
+                        &open,
+                        &source,
+                    ));
+                }
+            };
+            if stack.is_empty()
+                && let Some(problem) = outside_document(&ev, root_closed)
+            {
+                return Err(Error::xml(problem).locate(source.as_deref(), pos));
+            }
 
             match ev {
                 Event::Eof => break,
 
                 Event::Start(e) => {
-                    let next = self.on_open(&e, false, ctx, &mut st, pos)?;
+                    let next = self
+                        .on_open(&e, false, ctx, &mut st, pos)
+                        .map_err(|err| err.locate(source.as_deref(), pos))?;
                     self.flush_undefined_entities(pos);
+                    open.push(e.name().as_ref(), pos);
                     stack.push(ctx);
                     ctx = next;
                 }
@@ -601,27 +683,23 @@ impl<'a> Parser<'a> {
                     // Self-closing element: open and close in one step, so the context
                     // stack is untouched.
                     let saved = ctx;
-                    let entered = self.on_open(&e, true, ctx, &mut st, pos)?;
+                    let entered = self
+                        .on_open(&e, true, ctx, &mut st, pos)
+                        .map_err(|err| err.locate(source.as_deref(), pos))?;
                     self.flush_undefined_entities(pos);
                     match entered {
-                        // `<cim:Class rdf:ID="…"/>`: commit now, or the next object
+                        // `<cim:Class rdf:ID="…"/>`: complete now, or the next object
                         // would overwrite it.
-                        Ctx::Object => {
-                            if let Some(o) = st.object.take() {
-                                self.ensure_source(&mut st, &mut dataset);
-                                self.commit(o, &st, &mut dataset, pos);
-                                st.objects_read += 1;
-                            }
-                        }
+                        Ctx::Object => self.stage(&mut st),
                         // An empty compound: `<cim:X.y rdf:parseType="Resource"/>`.
                         Ctx::Compound => self.close_compound(&mut st),
                         Ctx::DiffSubject => st.diff_subject = None,
-                        // `<md:FullModel rdf:about="…"/>` still identifies the file and
-                        // gives its objects a source slot.
-                        Ctx::Header => self.register_header(&mut st, &mut dataset),
+                        // `<md:FullModel rdf:about="…"/>` still declares profiles.
+                        Ctx::Header => self.adopt_header(&mut st),
                         _ => {}
                     }
                     ctx = saved;
+                    root_closed |= stack.is_empty();
                 }
 
                 // Text is taken only in `Ctx::Text`; markup nested in a property is skipped.
@@ -670,30 +748,23 @@ impl<'a> Parser<'a> {
                 }
 
                 Event::End(_) => {
-                    // The header precedes every object: register it now so objects can be
-                    // attributed to its profiles and source slot.
-                    if ctx == Ctx::Header {
-                        self.register_header(&mut st, &mut dataset);
-                    }
                     match ctx {
+                        // The header precedes the objects it declares profiles for.
+                        Ctx::Header => self.adopt_header(&mut st),
                         // A value ends with its own element, never with a nested one.
                         Ctx::Text => {
                             if let Some(p) = st.pending.take() {
-                                self.finish_text(p, &mut st, pos);
+                                self.finish_text(p, &mut st);
                             }
                         }
-                        Ctx::Object => {
-                            if let Some(o) = st.object.take() {
-                                self.ensure_source(&mut st, &mut dataset);
-                                self.commit(o, &st, &mut dataset, pos);
-                                st.objects_read += 1;
-                            }
-                        }
+                        Ctx::Object => self.stage(&mut st),
                         Ctx::Compound => self.close_compound(&mut st),
                         Ctx::DiffSubject => st.diff_subject = None,
                         _ => {}
                     }
                     ctx = stack.pop().unwrap_or(Ctx::Outside);
+                    open.pop();
+                    root_closed |= stack.is_empty();
                 }
 
                 _ => {}
@@ -706,16 +777,22 @@ impl<'a> Parser<'a> {
             }
         }
 
-        if !st.saw_root {
-            return Err(Error::NotCimXml("no rdf:RDF root element found".to_owned()));
-        }
-
-        // A headerless file still occupies a slot so later slots match `Dataset::headers`
-        // (normally `ensure_source` claimed it; this covers a file with no objects).
-        if !st.header_registered
-            && let Some(ds) = dataset.as_mut()
+        // The input ended; anything still open means it ended early.
+        if !self.header_only
+            && let Some((name, start)) = open.innermost()
         {
-            ds.push_header(self.placeholder_header());
+            return Err(Error::Truncated {
+                open: Some(name),
+                source,
+                position: start,
+            });
+        }
+        if !st.saw_root {
+            return Err(Error::NotCimXml {
+                message: "no rdf:RDF root element found".to_owned(),
+                source,
+                position: None,
+            });
         }
 
         let mut header = st.header;
@@ -730,17 +807,28 @@ impl<'a> Parser<'a> {
         {
             h.source = self.source.clone();
         }
-        // Not applied here (`Dataset::apply_difference` does that); kept so a model set
-        // with change files can be written back whole.
-        if let (Some(d), Some(ds)) = (difference.as_ref(), dataset.as_mut()) {
-            ds.push_difference(d.clone());
+
+        // The document is complete: only now does it touch the dataset, so a read that
+        // fails leaves it as it was.
+        let objects_read = st.staged.len();
+        if let Some(ds) = dataset {
+            // One slot per document, headerless or not, so slots match `Dataset::headers`.
+            let slot = ds.push_header(self.slot_header(header.as_ref()));
+            for (object, pos) in st.staged {
+                self.commit(object, slot, ds, pos);
+            }
+            // Not applied here (`Dataset::apply_difference` does that); kept so a model
+            // set with change files can be written back whole.
+            if let Some(d) = difference.as_ref() {
+                ds.push_difference(d.clone());
+            }
         }
 
         Ok(ReadOutcome {
             header,
             difference,
             report: std::mem::take(&mut self.report),
-            objects_read: st.objects_read,
+            objects_read,
         })
     }
 
@@ -768,35 +856,26 @@ impl<'a> Parser<'a> {
         );
     }
 
-    /// The header slot a document with no `md:FullModel` still gets: named after the
-    /// source and declaring the assumed profile, if any, since export asks the header
-    /// which profiles a file serves.
-    fn placeholder_header(&self) -> ModelHeader {
-        let mut h = ModelHeader::new(ModelKind::Full);
-        h.source = self.source.clone();
-        if let Some(p) = self.options.assume_profile {
+    /// The header a document's slot records: its own, or for a document with no
+    /// `md:FullModel` one named after the source. Either declares the assumed profile
+    /// when it declares none, since export asks the header which profiles a file serves.
+    fn slot_header(&self, header: Option<&ModelHeader>) -> ModelHeader {
+        let mut h = header.cloned().unwrap_or_else(|| {
+            let mut h = ModelHeader::new(ModelKind::Full);
+            h.source = self.source.clone();
+            h
+        });
+        if h.profiles.is_empty()
+            && let Some(p) = self.options.assume_profile
+        {
             h.profiles
                 .push(self.schema.profile(p).version_iri.to_owned());
         }
         h
     }
 
-    /// Make sure this document owns a header slot before its first object is stored,
-    /// since objects record their source file on commit.
-    fn ensure_source(&mut self, st: &mut State, dataset: &mut Option<&mut Dataset>) {
-        if st.header_registered || st.source.is_some() {
-            return;
-        }
-        st.header_registered = true;
-        if let Some(ds) = dataset.as_mut() {
-            let slot = ds.push_header(self.placeholder_header());
-            st.placeholder_slot = Some(slot);
-            st.source = Some(slot);
-        }
-    }
-
-    /// Register the just-parsed header with the dataset and adopt what it declares.
-    fn register_header(&mut self, st: &mut State, dataset: &mut Option<&mut Dataset>) {
+    /// Attribute the values that follow to the profiles the just-parsed header declares.
+    fn adopt_header(&mut self, st: &mut State) {
         let Some(h) = st.header.as_ref() else { return };
         let declared = h
             .profiles
@@ -806,80 +885,104 @@ impl<'a> Parser<'a> {
         if declared != 0 {
             st.profile_mask = declared;
         }
-        // A header after the first object fills the placeholder slot.
-        if let Some(slot) = st.placeholder_slot.take()
-            && let Some(ds) = dataset.as_mut()
-        {
-            let mut h = h.clone();
-            if h.source.is_none() {
-                h.source = self.source.clone();
-            }
-            ds.set_header(slot, h);
-            return;
-        }
-        if st.header_registered {
-            return;
-        }
-        st.header_registered = true;
-        if let Some(ds) = dataset.as_mut() {
-            let mut h = h.clone();
-            if h.source.is_none() {
-                h.source = self.source.clone();
-            }
-            // An assumed profile is what the file is; record it so export can find it.
-            if h.profiles.is_empty()
-                && let Some(p) = self.options.assume_profile
-            {
-                h.profiles
-                    .push(self.schema.profile(p).version_iri.to_owned());
-            }
-            st.source = Some(ds.push_header(h));
+    }
+
+    /// The object under construction is complete: hold it until the document is.
+    fn stage(&mut self, st: &mut State) {
+        if let Some(mut o) = st.object.take() {
+            o.mark_profile(st.profile_mask);
+            st.staged.push((o, st.object_start));
         }
     }
 
     /// Finish the innermost compound and attach it to whatever encloses it.
     fn close_compound(&mut self, st: &mut State) {
-        let Some((attr, compound)) = st.compounds.pop() else {
+        let Some(frame) = st.compounds.pop() else {
             return;
         };
-        let value = Value::Compound(Box::new(compound));
+        let value = Value::Compound(Box::new(frame.compound));
+        self.store(st, frame.attr, value, frame.start);
+    }
+
+    /// Store a value on the innermost thing under construction — a compound, else the
+    /// object — reporting a single-valued attribute given more than once.
+    ///
+    /// The later value is kept, as merging keeps the later file's; the finding makes the
+    /// order dependence visible.
+    fn store(&mut self, st: &mut State, attr: AttrId, value: Value, pos: u64) {
         let many = self.schema.attr(attr).mult.is_many();
-        match st.compounds.last_mut() {
-            Some((_, parent)) => {
-                if many {
-                    parent.push(attr, value)
-                } else {
-                    parent.set(attr, value)
-                }
+        if !many {
+            let seen = match st.compounds.last_mut() {
+                Some(frame) => &mut frame.seen,
+                None => &mut st.seen,
+            };
+            match seen.iter().find(|(a, _)| *a == attr) {
+                Some(&(_, first)) => self.report_repeat(st, attr, &value, first, pos),
+                None => seen.push((attr, pos)),
             }
+        }
+        let mask = st.profile_mask;
+        match st.compounds.last_mut() {
+            Some(frame) if many => frame.compound.push(attr, value),
+            Some(frame) => frame.compound.set(attr, value),
             None => {
                 if let Some(obj) = st.object.as_mut() {
                     if many {
-                        obj.push_in(st.profile_mask, attr, value);
+                        obj.push_in(mask, attr, value);
                     } else {
-                        obj.set_in(st.profile_mask, attr, value);
+                        obj.set_in(mask, attr, value);
                     }
                 }
             }
         }
     }
 
+    #[cold]
+    fn report_repeat(&mut self, st: &State, attr: AttrId, value: &Value, first: u64, pos: u64) {
+        let earlier = match st.compounds.last() {
+            Some(frame) => frame.compound.get(attr),
+            None => st.object.as_ref().and_then(|o| o.get(attr)),
+        };
+        let Some(earlier) = earlier else { return };
+        let schema = self.schema;
+        let def = schema.attr(attr);
+        let d = if earlier == value {
+            Diagnostic::warning(
+                Rule::CardinalityExceeded,
+                format!(
+                    "{} is given again with the same value {}, first at byte {first}; it \
+                     permits one",
+                    def.name,
+                    crate::value::display_value(schema, value)
+                ),
+            )
+        } else {
+            Diagnostic::error(
+                Rule::ConflictingValue,
+                format!(
+                    "{} is given twice: {} at byte {first}, then {}; the later is kept",
+                    def.name,
+                    crate::value::display_value(schema, earlier),
+                    crate::value::display_value(schema, value)
+                ),
+            )
+        };
+        let mut d = d.with_attribute(def.name).with_related_position(first);
+        if let Some(o) = st.object.as_ref() {
+            d = d
+                .with_class(schema.class(o.class()).name)
+                .with_object(o.mrid().clone());
+        }
+        self.diag(d, pos);
+    }
+
     /// Store a finished object, reporting an identifier collision that is not a merge.
     ///
     /// The same object across files is how profiles compose; the same identifier on
     /// *unrelated* classes is a defect.
-    fn commit(
-        &mut self,
-        mut object: Object,
-        st: &State,
-        dataset: &mut Option<&mut Dataset>,
-        pos: u64,
-    ) {
-        object.mark_profile(st.profile_mask);
+    fn commit(&mut self, mut object: Object, slot: usize, ds: &mut Dataset, pos: u64) {
         object.from_file = true;
         object.shrink_for_load();
-        let Some(ds) = dataset.as_mut() else { return };
-
         if let Some(existing) = ds.by_mrid(object.mrid()) {
             let incoming = object.class();
             let held = existing.class();
@@ -898,13 +1001,8 @@ impl<'a> Parser<'a> {
                 self.diag(d, pos);
             }
         }
-        // Re-borrow: `by_mrid` above held an immutable borrow.
-        if let Some(ds) = dataset.as_mut() {
-            let id = ds.insert(object);
-            if let Some(source) = st.source {
-                ds.record_source(source, id);
-            }
-        }
+        let id = ds.insert(object);
+        ds.record_source(slot, id);
     }
 
     /// Handle an opening (or self-closing) element. Returns the context to enter.
@@ -947,22 +1045,18 @@ impl<'a> Parser<'a> {
                 let (class, mrid) = (obj.class(), obj.mrid());
                 match self.property(e, self_closing, class, mrid, pos)? {
                     Prop::Value(attr, value) => {
-                        let obj = st.object.as_mut().expect("object present");
-                        if self.schema.attr(attr).mult.is_many() {
-                            obj.push_in(st.profile_mask, attr, value);
-                        } else {
-                            obj.set_in(st.profile_mask, attr, value);
-                        }
+                        self.store(st, attr, value, pos);
                         Ok(Ctx::Skip)
                     }
                     Prop::Enter(attr, class) => {
-                        st.compounds.push((attr, Compound::new(class)));
+                        st.compounds.push(Frame::new(attr, class, pos));
                         Ok(Ctx::Compound)
                     }
                     Prop::Text(attr) => {
                         st.pending = Some(PendingText {
                             target: TextTarget::Attr(attr),
                             text: String::new(),
+                            start: pos,
                         });
                         Ok(Ctx::Text)
                     }
@@ -970,36 +1064,32 @@ impl<'a> Parser<'a> {
                 }
             }
             Ctx::Compound => {
-                let Some((_, top)) = st.compounds.last() else {
+                let Some(top) = st.compounds.last() else {
                     return Ok(Ctx::Skip);
                 };
-                let class = top.class();
+                let class = top.compound.class();
                 let mrid = st.object.as_ref().map_or(&UNKNOWN_MRID, |o| o.mrid());
                 match self.property(e, self_closing, class, mrid, pos)? {
                     Prop::Value(attr, value) => {
-                        let (_, top) = st.compounds.last_mut().expect("compound present");
-                        if self.schema.attr(attr).mult.is_many() {
-                            top.push(attr, value);
-                        } else {
-                            top.set(attr, value);
-                        }
+                        self.store(st, attr, value, pos);
                         Ok(Ctx::Skip)
                     }
                     Prop::Enter(attr, class) => {
-                        st.compounds.push((attr, Compound::new(class)));
+                        st.compounds.push(Frame::new(attr, class, pos));
                         Ok(Ctx::Compound)
                     }
                     Prop::Text(attr) => {
                         st.pending = Some(PendingText {
                             target: TextTarget::Compound(attr),
                             text: String::new(),
+                            start: pos,
                         });
                         Ok(Ctx::Text)
                     }
                     Prop::Skip => Ok(Ctx::Skip),
                 }
             }
-            Ctx::Header => self.open_in_header(e, qname, self_closing, st),
+            Ctx::Header => self.open_in_header(e, qname, self_closing, st, pos),
             Ctx::DiffSet => {
                 // The subject is a bare `rdf:Description` or a class element; the latter
                 // matters because a difference may reclassify an object.
@@ -1056,12 +1146,13 @@ impl<'a> Parser<'a> {
                         set: st.diff_set,
                     },
                     text: String::new(),
+                    start: pos,
                 });
                 Ok(Ctx::Text)
             }
             // Markup inside a value: 552 allows no mixed content. Skip it with its content.
             Ctx::Text => {
-                let name = qname.to_owned();
+                let name = shown(qname);
                 self.diag(
                     Diagnostic::warning(
                         Rule::Structure,
@@ -1150,12 +1241,14 @@ impl<'a> Parser<'a> {
                 let mut o = Object::new(class, mrid);
                 o.mark_profile(st.profile_mask);
                 st.object = Some(o);
+                st.object_start = pos;
+                st.seen.clear();
                 Ok(Ctx::Object)
             }
             Resolved::Attr(_) | Resolved::Unknown => {
-                let name = qname.to_owned();
+                let name = shown(qname);
                 if self.options.strictness == Strictness::Strict {
-                    return Err(Error::NotCimXml(format!("unknown class element <{name}>")));
+                    return Err(Error::not_cim(format!("unknown class element <{name}>")));
                 }
                 self.diag(
                     Diagnostic::warning(
@@ -1176,6 +1269,7 @@ impl<'a> Parser<'a> {
         qname: &str,
         self_closing: bool,
         st: &mut State,
+        pos: u64,
     ) -> Result<Ctx> {
         let Some((ns, local)) = self
             .expand(qname)
@@ -1209,6 +1303,7 @@ impl<'a> Parser<'a> {
         st.pending = Some(PendingText {
             target: TextTarget::Header { prefix, ns, local },
             text: String::new(),
+            start: pos,
         });
         Ok(Ctx::Text)
     }
@@ -1225,11 +1320,9 @@ impl<'a> Parser<'a> {
         let qname = e.name();
         let qname = qname.as_ref();
         let Resolved::Attr(attr) = self.resolve(qname) else {
-            let name = qname.to_owned();
+            let name = shown(qname);
             if self.options.strictness == Strictness::Strict {
-                return Err(Error::NotCimXml(format!(
-                    "unknown property element <{name}>"
-                )));
+                return Err(Error::not_cim(format!("unknown property element <{name}>")));
             }
             self.diag(
                 Diagnostic::warning(
@@ -1427,7 +1520,8 @@ impl<'a> Parser<'a> {
     }
 
     /// Commit an accumulated text value.
-    fn finish_text(&mut self, mut p: PendingText, st: &mut State, pos: u64) {
+    fn finish_text(&mut self, mut p: PendingText, st: &mut State) {
+        let pos = p.start;
         // A character outside XML 1.0's `Char` has no escaped form, so it could never be
         // written back. quick-xml does not check this; drop it here and report the loss.
         if let Some((offset, c)) = crate::xml::find_illegal(&p.text) {
@@ -1450,24 +1544,15 @@ impl<'a> Parser<'a> {
                     return;
                 };
                 if let Some(v) = self.parse_text(attr, &p.text, obj.mrid(), pos) {
-                    let obj = st.object.as_mut().expect("object present");
-                    if self.schema.attr(attr).mult.is_many() {
-                        obj.push_in(st.profile_mask, attr, v);
-                    } else {
-                        obj.set_in(st.profile_mask, attr, v);
-                    }
+                    self.store(st, attr, v, pos);
                 }
             }
             TextTarget::Compound(attr) => {
                 let mrid = st.object.as_ref().map_or(&UNKNOWN_MRID, |o| o.mrid());
                 if let Some(v) = self.parse_text(attr, &p.text, mrid, pos)
-                    && let Some((_, top)) = st.compounds.last_mut()
+                    && !st.compounds.is_empty()
                 {
-                    if self.schema.attr(attr).mult.is_many() {
-                        top.push(attr, v);
-                    } else {
-                        top.set(attr, v);
-                    }
+                    self.store(st, attr, v, pos);
                 }
             }
             TextTarget::Header { prefix, ns, local } => {
@@ -1566,12 +1651,87 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// A parser failure as this crate's error; a failure to *read* stays an I/O error rather
-/// than being reported as malformed XML.
-fn parse_error(e: quick_xml::Error) -> Error {
+/// A parser failure as this crate's error, located.
+///
+/// Input that ends inside markup is [`Error::Truncated`], like input that ends inside an
+/// element; a failure to *read* stays an I/O error rather than being reported as
+/// malformed XML.
+fn parse_error(
+    e: quick_xml::Error,
+    at: u64,
+    at_end: bool,
+    open: &OpenElements,
+    source: &Option<String>,
+) -> Error {
+    use quick_xml::errors::{IllFormedError, SyntaxError};
     match e {
         quick_xml::Error::Io(io) => Error::Io(io::Error::new(io.kind(), io.to_string())),
-        other => Error::Xml(other.to_string()),
+        quick_xml::Error::Syntax(s) if !matches!(s, SyntaxError::InvalidBangMarkup) => {
+            Error::Truncated {
+                open: open.innermost().map(|(name, _)| name),
+                source: source.clone(),
+                position: at,
+            }
+        }
+        quick_xml::Error::IllFormed(IllFormedError::UnclosedReference) if at_end => {
+            Error::Truncated {
+                open: open.innermost().map(|(name, _)| name),
+                source: source.clone(),
+                position: at,
+            }
+        }
+        quick_xml::Error::IllFormed(IllFormedError::UnclosedReference) => Error::xml(
+            "a `&` that starts no entity or character reference; a literal ampersand is \
+             written `&amp;`",
+        )
+        .locate(source.as_deref(), at),
+        // Its own text without quick-xml's "ill-formed document:" lead, which would
+        // repeat what `Error::Xml` already says.
+        quick_xml::Error::IllFormed(e) => {
+            Error::xml(shown(&e.to_string())).locate(source.as_deref(), at)
+        }
+        other => Error::xml(shown(&other.to_string())).locate(source.as_deref(), at),
+    }
+}
+
+/// What makes `ev`, met outside every element, ill-formed: XML has exactly one document
+/// element, and only markup and whitespace around it.
+fn outside_document(ev: &Event<'_>, root_closed: bool) -> Option<&'static str> {
+    match ev {
+        Event::Start(_) | Event::Empty(_) if root_closed => {
+            Some("a second document element; XML allows exactly one")
+        }
+        Event::Text(t)
+            if !t
+                .as_ref()
+                .bytes()
+                .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) =>
+        {
+            Some("text outside the document element")
+        }
+        Event::CData(_) | Event::GeneralRef(_) => Some("text outside the document element"),
+        _ => None,
+    }
+}
+
+/// A name or message from the document, with control characters escaped so that it
+/// cannot drive the terminal it is printed on. quick-xml does not check names against
+/// XML's `Name` production, so an element name can carry any byte.
+fn shown(text: &str) -> Cow<'_, str> {
+    if text.chars().any(char::is_control) {
+        Cow::Owned(
+            text.chars()
+                .map(|c| {
+                    if c.is_control() {
+                        c.escape_default().to_string()
+                    } else {
+                        c.to_string()
+                    }
+                })
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(text)
     }
 }
 
@@ -1691,6 +1851,8 @@ fn push_statement(difference: &mut Option<DifferenceModel>, set: DiffSet, s: Sta
 struct PendingText {
     target: TextTarget,
     text: String,
+    /// Where the property element starts, which is where its findings point.
+    start: u64,
 }
 
 enum TextTarget {

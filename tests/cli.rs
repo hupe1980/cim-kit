@@ -566,3 +566,36 @@ fn a_change_set_applied_to_the_wrong_model_is_refused() {
     );
     assert!(std::fs::read_dir(&dest).map_or(0, Iterator::count) > 0);
 }
+
+#[test]
+fn a_truncated_file_is_named_with_where_it_stops() {
+    let dir = scratch("truncated");
+    location_file(&dir, "1000");
+    let whole = std::fs::read_to_string(dir.join("GL.xml")).unwrap();
+    let cut = whole.find("</cim:Location>").unwrap();
+    std::fs::write(dir.join("GL_cut.xml"), &whole[..cut]).unwrap();
+    std::fs::remove_file(dir.join("GL.xml")).unwrap();
+    location_file_as(&dir, "1000", "33333333-3333-4333-8333-333333333333");
+
+    // Lenient: the file is reported, nothing of it is used, and the run says so.
+    let out = cim().arg("validate").arg(&dir).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("error[CIM0022] GL_cut.xml@") && stdout.contains("truncated"),
+        "{stdout}"
+    );
+
+    // Strict: the load itself fails, naming the file and the element left open.
+    let out = cim()
+        .args(["validate", "--strict"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("truncated document GL_cut.xml") && stderr.contains("<cim:Location>"),
+        "{stderr}"
+    );
+}

@@ -49,3 +49,6 @@ CONCEPT.md
 
 # Custom
 .DS_Store
+
+# Draft bug reports and feature requests for upstream crates, kept out of the tree.
+FEEDBACK_*.md

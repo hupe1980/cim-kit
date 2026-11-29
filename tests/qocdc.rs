@@ -101,6 +101,7 @@ fn every_quality_check_model_set_is_read_and_none_of_them_is_fatal() {
 
     let mut undetected = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
+    let mut repeats: Vec<String> = Vec::new();
     let mut objects = 0usize;
 
     for dir in &sets {
@@ -118,6 +119,12 @@ fn every_quality_check_model_set_is_read_and_none_of_them_is_fatal() {
         objects += ds.len();
 
         for d in report.report.iter() {
+            if matches!(d.rule, Rule::ConflictingValue | Rule::CardinalityExceeded) {
+                repeats.push(format!(
+                    "{}: {d}",
+                    dir.strip_prefix(&work).unwrap().display()
+                ));
+            }
             if d.rule == Rule::UnreadableFile {
                 assert_eq!(d.severity, Severity::Error, "{d}");
                 let file = d.source.clone().unwrap_or_default();
@@ -142,10 +149,14 @@ fn every_quality_check_model_set_is_read_and_none_of_them_is_fatal() {
     // corpus is versioned and this is a "did it actually read anything" check.
     assert!(objects > 35_000, "only {objects} objects read");
 
-    // Pinned by name, not by count: these are the files QoCDC breaks on purpose — one
-    // archive holding the text `nonxmlfile`, and one document truncated inside an entity
-    // reference, each present as both a loose `.xml` and a `.zip`. A third appearing is a
-    // regression; these two disappearing means the check stopped looking.
+    // No quality-check file repeats a single-valued property inside one element; the
+    // reader's repeat check finding one would be a false positive or a new defect.
+    assert!(repeats.is_empty(), "{repeats:#?}");
+
+    // Pinned by name, not by count: the files QoCDC breaks on purpose — an archive holding
+    // the text `nonxmlfile`, a bare `&` in a header (loose and zipped), and an unclosed
+    // `<cim:ConformLoadGroup>`. Archive entries are named by entry. A new one is a
+    // regression; one disappearing means the check stopped looking.
     unreadable.sort();
     if archives.len() > QUICK.len() {
         // The larger archives bring their own broken files; what is pinned is the set the
@@ -161,9 +172,10 @@ fn every_quality_check_model_set_is_read_and_none_of_them_is_fatal() {
     assert_eq!(
         unreadable,
         [
-            "TC1/TC1_T11_NonConform_L1/Combinations/Combination_6/20210125T1900Z_1D_ELIA_EQ_001.zip",
+            "TC1/TC1_T11_NonConform_L1/Combinations/Combination_6/20210125T1900Z_1D_ELIA_EQ_001.xml",
+            "TC1/TC1_T2_NonConform/Combination1/20210125T1900Z_1D_ELIA_EQ_001.xml",
             "TC1/TC1_T4_NonConform/Combination_ModelDescription/20210125T1900Z_1D_ttn_EQ_001.xml",
-            "TC1/TC1_T4_NonConform/Combination_ModelDescription/20210125T1900Z_1D_ttn_EQ_001.zip",
+            "TC1/TC1_T4_NonConform/Combination_ModelDescription/20210125T1900Z_1D_ttn_EQ_001.xml",
         ],
         "the set of deliberately unreadable files changed"
     );

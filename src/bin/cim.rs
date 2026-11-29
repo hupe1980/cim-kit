@@ -50,7 +50,7 @@ options:
   --merged          `rdf` writes one graph for the whole model, not one per profile
   --strict          fail on anything the schema does not define
   --max-input SIZE  stop reading after SIZE bytes, archives counted decompressed
-                    (default 2GiB; e.g. 512MB, 8GiB, unlimited)
+                    (default 8GiB; e.g. 512MB, 16GiB, unlimited)
   --limit N         how many findings to list (default 20; 0 for all)
   -q, --quiet       less chatter
   -h, --help        this text
