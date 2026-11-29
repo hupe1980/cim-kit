@@ -45,7 +45,12 @@ tolerates broken XML. Lenient reading tolerates:
 | An unknown class or property | Skipped; flagged `CIM0001` / `CIM0002` |
 | Markup nested inside a value | Skipped with its content; the value stays its own element's text |
 | A single-valued property given twice in one element | The later value is kept; `CIM0018` error if they differ, `CIM0008` warning if equal |
+| One object described twice in a document (`rdf:ID`, then `rdf:about`) | Combined into one object; a value given by both is checked as above, with both positions. Defined twice with `rdf:ID`, or under unrelated classes: `CIM0005` |
 | An entity other than the five XML predefines, in text or in an attribute | Kept as text and flagged `CIM0003` — never expanded, never fetched |
+
+An exchange that carries one self-contained `FullModel` can ask for each object to be
+described once per document: `with_single_description(true)` (`--single-description`)
+reports every second description as `CIM0005`, related to the first.
 
 ### Limits
 
@@ -101,6 +106,7 @@ error[CIM0018] EQ.xml@236: ACLineSegment.r is given twice: 1 at byte 187, then 2
 |---|---|
 | Ends with an element open, or inside a tag — an interrupted transfer | `Error::Truncated`, naming the innermost open element |
 | An end tag that does not match, a second document element, text outside it, a bare `&` | `Error::Xml` |
+| A prefix not declared on the element or an ancestor, or a declaration Namespaces in XML forbids (`xmlns:p=""`, rebinding `xml`) | `Error::Xml` |
 
 Both carry `source` and `position` (also `Error::position()`), under either strictness.
 

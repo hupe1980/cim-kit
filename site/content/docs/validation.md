@@ -40,7 +40,7 @@ raised only on *read* never appears in a validation report.
 | `CIM0002` | `UnknownAttribute` | read · check | A property the schema does not define, or one the object's class does not have |
 | `CIM0003` | `InvalidValue` | read | A value could not be parsed as its declared type; also an undefined entity reference, kept as text |
 | `CIM0004` | `NonConformingMrid` | read · check | An identifier is not a UUID, or not written as 61970-552 requires. Opt-in on read — except a repair, which is always reported |
-| `CIM0005` | `DuplicateMrid` | read | One identifier used by two unrelated classes |
+| `CIM0005` | `DuplicateMrid` | read | One identifier used by two unrelated classes, or defined twice with `rdf:ID` in one document; with `--single-description`, described twice in one document |
 | `CIM0006` | `DanglingReference` | check | A reference points outside the dataset |
 | `CIM0007` | `MissingRequired` | check | A mandatory attribute is absent |
 | `CIM0008` | `CardinalityExceeded` | read · check | An attribute occurs more often than its multiplicity permits; on read, a single-valued one repeated with the same value |
@@ -53,8 +53,8 @@ raised only on *read* never appears in a validation report.
 | `CIM0015` | `Structure` | read · check | A structural problem that did not prevent reading |
 | `CIM0016` | `DatatypeMismatch` | check | A stored value does not have the shape its attribute declares |
 | `CIM0017` | `FixedValueMismatch` | check | An attribute the schema pins with `cims:isFixed` holds something else |
-| `CIM0018` | `ConflictingValue` | read · check | One single-valued attribute was given two different values: twice in one element (read, an error), or by two loaded files (check) |
-| `CIM0019` | `IllegalXmlCharacter` | read · check | A value holds a character XML 1.0 cannot represent in any form |
+| `CIM0018` | `ConflictingValue` | read · check | One single-valued attribute was given two different values: twice in one document (read, an error), or by two loaded files (check) |
+| `CIM0019` | `IllegalXmlCharacter` | read · check | A value, identifier or reference holds a character XML 1.0 cannot represent in any form |
 | `CIM0020` | `UnserializableIdentifier` | check | An identifier has no valid `rdf:ID` or `rdf:about` form |
 | `CIM0021` | `WrongVintage` | read | The document is written against a different CIM vintage than the schema reading it |
 | `CIM0022` | `UnreadableFile` | read | A file or archive entry in the model set could not be read — broken XML, truncated, or an archive that will not open. It contributes nothing |
@@ -66,7 +66,7 @@ raised only on *read* never appears in a validation report.
 | `CIM0016` | CIM/XML exchanges no type information; the check types each value from the RDFS (`ACLineSegment.r` is a float, `Terminal.phases` a `PhaseCode`), as ENTSO-E advises importers to do before validating |
 | `CIM0007` | Reported only when the object takes part in a profile that declares the attribute *and* a loaded file defines the object's class — a Topology file alone is not missing Equipment attributes. Association sides with `cims:AssociationUsed = No` are never reported |
 | `CIM0010` | A warning; the data is kept. Aggregated per attribute with a count |
-| `CIM0018` | Across files: recorded during assembly, since the discarded value is gone afterwards, and a warning — a change file paired with its old base model produces these by design. Within one element: an error from the reader, with `related_position` at the first value |
+| `CIM0018` | Across files: recorded during assembly, since the discarded value is gone afterwards, and a warning — a change file paired with its old base model produces these by design. Within one document, in one element or two descriptions of the object: an error from the reader, with `related_position` at the first value |
 | `CIM0002` | Also checks the finished model, including compound fields: a value under an attribute its class does not have would otherwise be dropped on export (or, in a compound, exported into an invalid document) |
 | `CIM0019` | XML 1.0's `Char` production excludes most of the C0 range, and no escaped form exists. The reader and writer strip such characters; the check names one already held |
 | `CIM0020` | Cannot fire on conforming input. An identifier kept verbatim, such as an absolute IRI, is written as `rdf:about`; one that is neither an `NCName` nor an IRI has no valid form and is reported |

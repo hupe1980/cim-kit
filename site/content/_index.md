@@ -66,7 +66,7 @@ matter.</p>
 <div class="card">
 <h3>A read is whole or nothing</h3>
 <p>A truncated transfer or broken XML is an error, never a partial model, and a property
-given twice is reported with both positions.</p>
+given twice for one object is reported with both positions.</p>
 </div>
 <div class="card">
 <h3>Provenance decides the export</h3>

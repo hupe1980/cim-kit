@@ -253,6 +253,12 @@ impl Dataset {
             self.merge_into(existing, object);
             return existing;
         }
+        self.insert_new(object)
+    }
+
+    /// Insert an object whose mRID the caller has just found absent.
+    pub(crate) fn insert_new(&mut self, object: Object) -> ObjectId {
+        debug_assert!(!self.by_mrid.contains_key(&object.mrid));
         let id = ObjectId(self.objects.len() as u32);
         let class = object.class;
         self.by_mrid.insert(object.mrid.clone(), id);
@@ -355,66 +361,33 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
     }
 
     fn merge_into(&mut self, target: ObjectId, incoming: Object) {
-        let schema = self.schema;
-        let Some(old_class) = self.get(target).map(|o| o.class) else {
-            return;
-        };
-
-        // Prefer the most specific class: a profile may describe an object through a
-        // base class (e.g. SSH writing to `Terminal` where EQ knew a subclass).
-        let new_class = if schema.is_a(incoming.class, old_class) {
-            incoming.class
-        } else {
-            old_class
-        };
-        if new_class != old_class {
-            self.detach_from_class(target, old_class);
-            self.attach_to_class(target, new_class);
-        }
-
-        let mut conflicts: Vec<MergeConflict> = Vec::new();
-        let Some(obj) = self.objects[target.index()].as_mut() else {
-            return;
-        };
-        obj.set_class(new_class);
-        obj.mark_profile(incoming.profiles);
-        obj.from_file |= incoming.from_file;
-        for slot in incoming.values {
-            let many = schema.attr(slot.attr).mult.is_many();
-            let duplicate = obj
-                .get_all(slot.attr)
-                .iter()
-                .any(|existing| existing.value == slot.value);
-            if duplicate {
-                // The same value in two profiles: widen its provenance rather than
-                // storing it twice, so an export reproduces both files.
-                obj.merge_provenance(slot.attr, &slot.value, slot.profiles);
-            } else if many {
-                obj.push_slot(slot);
-            } else {
-                // A conflict: the newer value wins and is recorded. Provenance is unioned
-                // so both files still carry the attribute on export.
-                let existing = obj.get_slot(slot.attr);
-                let inherited = existing.map_or(0, |s| s.profiles);
-                if let Some(old) = existing {
-                    conflicts.push(MergeConflict {
-                        object: obj.mrid().clone(),
-                        attr: slot.attr,
-                        kept: slot.value.clone(),
-                        discarded: old.value.clone(),
-                    });
-                }
-                let mut slot = slot;
-                slot.profiles |= inherited;
-                obj.set_slot(slot);
-            }
-        }
-        for c in conflicts {
+        for c in self.absorb(target, incoming) {
             self.record_conflict(c);
         }
     }
 
-    fn record_conflict(&mut self, conflict: MergeConflict) {
+    /// Fold `incoming` into the object at `target`, returning the conflicts unrecorded.
+    pub(crate) fn absorb(&mut self, target: ObjectId, incoming: Object) -> Vec<MergeConflict> {
+        let schema = self.schema;
+        let Some(obj) = self.objects[target.index()].as_mut() else {
+            return Vec::new();
+        };
+        let old_class = obj.class;
+        let conflicts = obj.absorb(incoming, schema);
+        let new_class = obj.class;
+        if new_class != old_class {
+            self.detach_from_class(target, old_class);
+            self.attach_to_class(target, new_class);
+        }
+        conflicts
+    }
+
+    /// How many object slots exist; the next new object gets this index.
+    pub(crate) fn slot_count(&self) -> usize {
+        self.objects.len()
+    }
+
+    pub(crate) fn record_conflict(&mut self, conflict: MergeConflict) {
         if self.conflicts.len() < Self::MAX_CONFLICTS {
             self.conflicts.push(conflict);
         } else {
@@ -424,7 +397,8 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
 
     /// Single-valued attributes two loaded files gave different values for.
     ///
-    /// Empty for a consistent model set; each entry is a discarded value.
+    /// Empty for a consistent model set; each entry is a discarded value. Two descriptions
+    /// in one file are the reader's finding, with positions, and never appear here.
     /// [`validate`](mod@crate::validate) turns these into
     /// [`Rule::ConflictingValue`](crate::Rule::ConflictingValue) diagnostics.
     pub fn merge_conflicts(&self) -> &[MergeConflict] {

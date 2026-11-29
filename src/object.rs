@@ -1,7 +1,8 @@
 //! Objects: the storage unit of a CIM model.
 
+use crate::dataset::MergeConflict;
 use crate::mrid::Mrid;
-use crate::schema::{AttrId, ClassId, ProfileMask};
+use crate::schema::{AttrId, ClassId, ProfileMask, Schema};
 use crate::value::Value;
 
 /// One stored attribute occurrence, with the profiles it came from.
@@ -341,6 +342,46 @@ impl Object {
         if let Some(s) = self.values[r].iter_mut().find(|s| s.value == *value) {
             s.profiles |= profiles;
         }
+    }
+
+    /// Fold in another description of the same object.
+    ///
+    /// The more specific class wins, since a profile may describe an object through a base
+    /// class. A value both hold widens its provenance rather than being stored twice, so an
+    /// export reproduces both files; a many-valued one is added; a single-valued one that
+    /// differs is replaced by the incoming value and returned as a conflict.
+    pub(crate) fn absorb(&mut self, incoming: Object, schema: &Schema) -> Vec<MergeConflict> {
+        if schema.is_a(incoming.class, self.class) {
+            self.class = incoming.class;
+        }
+        self.profiles |= incoming.profiles;
+        self.from_file |= incoming.from_file;
+        let mut conflicts = Vec::new();
+        for slot in incoming.values {
+            if self
+                .get_all(slot.attr)
+                .iter()
+                .any(|s| s.value == slot.value)
+            {
+                self.merge_provenance(slot.attr, &slot.value, slot.profiles);
+            } else if schema.attr(slot.attr).mult.is_many() {
+                self.push_slot(slot);
+            } else {
+                // Provenance is unioned so both files still carry the attribute on export.
+                let mut slot = slot;
+                if let Some(old) = self.get_slot(slot.attr) {
+                    slot.profiles |= old.profiles;
+                    conflicts.push(MergeConflict {
+                        object: self.mrid.clone(),
+                        attr: slot.attr,
+                        kept: slot.value.clone(),
+                        discarded: old.value.clone(),
+                    });
+                }
+                self.set_slot(slot);
+            }
+        }
+        conflicts
     }
 
     /// Shrink storage after bulk loading.

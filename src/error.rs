@@ -351,7 +351,10 @@ rules! {
     InvalidValue => "CIM0003",
     /// An identifier is not a UUID, as IEC 61970-552 requires.
     NonConformingMrid => "CIM0004",
-    /// Two objects share an mRID.
+    /// An identifier is used where it must be unique: by objects of unrelated classes,
+    /// defined twice with `rdf:ID` in one document, or — with
+    /// [`ReadOptions::single_description`](crate::reader::ReadOptions::single_description)
+    /// — described twice in one document.
     DuplicateMrid => "CIM0005",
     /// A reference points at an object not present in the dataset.
     DanglingReference => "CIM0006",
@@ -385,12 +388,13 @@ rules! {
     /// One single-valued attribute was given two different values.
     ///
     /// By two loaded files: merging keeps the later and discards the other; see
-    /// [`Dataset::merge_conflicts`]. Twice in one element: the reader keeps the later and
-    /// reports an error with [`Diagnostic::related_position`] at the first.
+    /// [`Dataset::merge_conflicts`]. Twice in one document, in one element or in two
+    /// descriptions of the object: the reader keeps the later and reports an error with
+    /// [`Diagnostic::related_position`] at the first.
     ///
     /// [`Dataset::merge_conflicts`]: crate::Dataset::merge_conflicts
     ConflictingValue => "CIM0018",
-    /// A value holds a character XML 1.0 cannot represent.
+    /// A value, identifier or reference holds a character XML 1.0 cannot represent.
     ///
     /// XML's `Char` production excludes most of the C0 range, even as a character
     /// reference, so it cannot be written at all. The reader strips such characters and

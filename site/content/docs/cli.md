@@ -40,6 +40,7 @@ loaded into **one** model.
 | `--ntriples` | Write N-Triples rather than Turtle |
 | `--merged` | `rdf` writes one graph for the whole model, not one per profile |
 | `--strict` | Fail on anything the schema does not define |
+| `--single-description` | Report an object described more than once in one file (`CIM0005`) |
 | `--max-input SIZE` | Stop reading after `SIZE` bytes, archives counted decompressed (default `8GiB`; `512MB`, `16GiB`, `unlimited`) |
 | `--limit N` | How many findings to list (default 20; `0` for all) |
 | `-q`, `--quiet` | Less chatter |

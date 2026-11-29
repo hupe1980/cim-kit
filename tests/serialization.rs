@@ -571,7 +571,8 @@ fn malformed_xml_is_an_error_not_a_panic() {
     let mut ds = Dataset::new(SCHEMA);
     let err = read_into(
         &mut ds,
-        b"<rdf:RDF><a></b></rdf:RDF>".as_slice(),
+        br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><a></b></rdf:RDF>"#
+            .as_slice(),
         None,
         &ReadOptions::lenient(),
     )
@@ -580,7 +581,7 @@ fn malformed_xml_is_an_error_not_a_panic() {
     // Input that stops inside a tag is not malformed but incomplete.
     let err = read_into(
         &mut ds,
-        b"<rdf:RDF><unclosed".as_slice(),
+        br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><unclosed"#.as_slice(),
         None,
         &ReadOptions::lenient(),
     )
@@ -1507,6 +1508,349 @@ fn a_property_repeated_without_end_stays_within_the_report_bound() {
     ));
     let (_, report) = read(&src);
     assert_eq!(report.len(), ReadOptions::DEFAULT_MAX_DIAGNOSTICS + 1);
+}
+
+/// The FMS commissioning document: one object described twice, with differing `r`.
+const REDESCRIBED: &str = r##"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:cim="http://iec.ch/TC57/CIM100#">
+  <cim:ACLineSegment rdf:ID="_11111111-1111-4111-8111-111111111111">
+    <cim:ACLineSegment.r>1</cim:ACLineSegment.r>
+  </cim:ACLineSegment>
+  <cim:ACLineSegment rdf:about="#_11111111-1111-4111-8111-111111111111">
+    <cim:ACLineSegment.r>2</cim:ACLineSegment.r>
+  </cim:ACLineSegment>
+</rdf:RDF>"##;
+
+fn r_of(ds: &Dataset) -> Option<f64> {
+    ds.iter()
+        .next()
+        .and_then(|(_, o)| o.get(attrs::ac_line_segment::r))
+        .and_then(Value::as_f64)
+}
+
+#[test]
+fn a_second_description_with_another_value_is_a_conflict_in_the_read() {
+    for options in [ReadOptions::lenient(), ReadOptions::strict()] {
+        let mut ds = Dataset::new(SCHEMA);
+        let outcome = read_into(&mut ds, REDESCRIBED.as_bytes(), Some("eq.xml"), &options).unwrap();
+        let found: Vec<_> = outcome.report.by_rule(Rule::ConflictingValue).collect();
+        assert_eq!(found.len(), 1, "{}", outcome.report);
+        let d = found[0];
+        assert_eq!(d.severity, Severity::Error);
+        assert_eq!(d.attribute, Some("ACLineSegment.r"));
+        assert_eq!(d.class, Some("ACLineSegment"));
+        assert_eq!(
+            d.object.as_ref().unwrap().canonical(),
+            "11111111-1111-4111-8111-111111111111"
+        );
+        let first = REDESCRIBED.find("<cim:ACLineSegment.r>1").unwrap() as u64;
+        let second = REDESCRIBED.find("<cim:ACLineSegment.r>2").unwrap() as u64;
+        assert_eq!(d.related_position, Some(first));
+        assert_eq!(d.position, Some(second));
+        assert_eq!(outcome.report.len(), 1, "{}", outcome.report);
+        assert_eq!(ds.len(), 1);
+        assert_eq!(r_of(&ds), Some(2.0));
+        // Reported where it happened, so not again as a conflict between files.
+        assert!(ds.merge_conflicts().is_empty());
+        let validation = ds.validate();
+        assert_eq!(
+            validation.by_rule(Rule::ConflictingValue).count(),
+            0,
+            "{validation}"
+        );
+    }
+}
+
+#[test]
+fn reordering_two_descriptions_changes_only_the_kept_value() {
+    let first = REDESCRIBED.find("  <cim:ACLineSegment rdf:ID").unwrap();
+    let second = REDESCRIBED.find("  <cim:ACLineSegment rdf:about").unwrap();
+    let end = REDESCRIBED.find("</rdf:RDF>").unwrap();
+    let swapped = format!(
+        "{}{}{}{}",
+        &REDESCRIBED[..first],
+        &REDESCRIBED[second..end],
+        &REDESCRIBED[first..second],
+        &REDESCRIBED[end..]
+    );
+    let (ds, report) = read(&swapped);
+    assert_eq!(r_of(&ds), Some(1.0));
+    assert_eq!(
+        report.by_rule(Rule::ConflictingValue).count(),
+        1,
+        "{report}"
+    );
+    assert_eq!(report.len(), 1, "{report}");
+}
+
+#[test]
+fn a_second_description_with_the_same_value_is_a_warning() {
+    let (ds, found) = repeats(&REDESCRIBED.replace(">2<", ">1.0<"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, Rule::CardinalityExceeded);
+    assert_eq!(found[0].severity, Severity::Warning);
+    assert!(found[0].related_position.is_some());
+    assert_eq!(ds.len(), 1);
+}
+
+#[test]
+fn descriptions_that_say_different_things_are_combined_silently() {
+    let (ds, report) = read(&doc(&format!(
+        r##"  <cim:Terminal rdf:ID="_{A}">
+    <cim:IdentifiedObject.name>T1</cim:IdentifiedObject.name>
+    <cim:TopologicalIsland.TopologicalNodes rdf:resource="#_{B}"/>
+  </cim:Terminal>
+  <cim:Terminal rdf:about="#_{A}">
+    <cim:Terminal.ConductingEquipment rdf:resource="#_{B}"/>
+  </cim:Terminal>
+  <cim:TopologicalIsland rdf:ID="_{B}">
+    <cim:TopologicalIsland.TopologicalNodes rdf:resource="#_{A}"/>
+  </cim:TopologicalIsland>
+  <cim:TopologicalIsland rdf:about="#_{B}">
+    <cim:TopologicalIsland.TopologicalNodes rdf:resource="#_44444444-4444-4444-8444-444444444444"/>
+  </cim:TopologicalIsland>"##
+    )));
+    let found: Vec<_> = report
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.rule,
+                Rule::ConflictingValue | Rule::CardinalityExceeded | Rule::DuplicateMrid
+            )
+        })
+        .collect();
+    assert!(found.is_empty(), "{report}");
+    assert_eq!(ds.len(), 2);
+    let terminal = ds.by_mrid(&Mrid::parse(A)).unwrap();
+    assert!(terminal.has(attrs::identified_object::name));
+    assert!(terminal.has(attrs::terminal::ConductingEquipment));
+    let island = ds.by_mrid(&Mrid::parse(B)).unwrap();
+    assert_eq!(
+        island
+            .all(attrs::topological_island::TopologicalNodes)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_third_description_is_related_to_where_the_kept_value_was_given() {
+    let third = REDESCRIBED.replace(
+        "</rdf:RDF>",
+        r##"  <cim:ACLineSegment rdf:about="#_11111111-1111-4111-8111-111111111111">
+    <cim:ACLineSegment.r>3</cim:ACLineSegment.r>
+  </cim:ACLineSegment>
+</rdf:RDF>"##,
+    );
+    let (ds, found) = repeats(&third);
+    assert_eq!(found.len(), 2, "{found:?}");
+    let second = third.find("<cim:ACLineSegment.r>2").unwrap() as u64;
+    let last = third.find("<cim:ACLineSegment.r>3").unwrap() as u64;
+    assert_eq!(found[1].related_position, Some(second));
+    assert_eq!(found[1].position, Some(last));
+    assert_eq!(r_of(&ds), Some(3.0));
+}
+
+#[test]
+fn a_compound_given_in_two_descriptions_is_one_value() {
+    let address = |code: &str| {
+        format!(
+            r#"<cim:Location.mainAddress rdf:parseType="Resource">
+      <cim:StreetAddress.postalCode>{code}</cim:StreetAddress.postalCode>
+    </cim:Location.mainAddress>"#
+        )
+    };
+    let twice = |a: &str, b: &str| {
+        doc(&format!(
+            r##"  <cim:Location rdf:ID="_{A}">
+    {}
+  </cim:Location>
+  <cim:Location rdf:about="#_{A}">
+    {}
+  </cim:Location>"##,
+            address(a),
+            address(b)
+        ))
+    };
+    let (ds, found) = repeats(&twice("1000", "2000"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, Rule::ConflictingValue);
+    assert_eq!(found[0].attribute, Some("Location.mainAddress"));
+    let location = ds.by_mrid(&Mrid::parse(A)).unwrap();
+    assert_eq!(location.count(attrs::location::mainAddress), 1);
+
+    let (_, found) = repeats(&twice("1000", "1000"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, Rule::CardinalityExceeded);
+}
+
+#[test]
+fn an_identifier_defined_twice_with_rdf_id_is_a_duplicate() {
+    let twice = REDESCRIBED.replace(r##"rdf:about="#_11111111"##, r##"rdf:ID="_11111111"##);
+    let (ds, report) = read(&twice);
+    let d: Vec<_> = report.by_rule(Rule::DuplicateMrid).collect();
+    assert_eq!(d.len(), 1, "{report}");
+    assert_eq!(d[0].severity, Severity::Error);
+    let first = twice.find("  <cim:ACLineSegment rdf:ID").unwrap() as u64 + 2;
+    let second = twice.rfind("  <cim:ACLineSegment rdf:ID").unwrap() as u64 + 2;
+    assert_eq!(d[0].related_position, Some(first));
+    assert_eq!(d[0].position, Some(second));
+    assert_eq!(ds.len(), 1);
+}
+
+#[test]
+fn unrelated_classes_for_one_identifier_in_one_document_are_a_duplicate() {
+    let (ds, report) = read(&doc(&format!(
+        r##"  <cim:ACLineSegment rdf:ID="_{A}"/>
+  <cim:Terminal rdf:about="#_{A}"/>"##
+    )));
+    assert_eq!(report.by_rule(Rule::DuplicateMrid).count(), 1, "{report}");
+    assert_eq!(ds.len(), 1);
+}
+
+#[test]
+fn a_base_class_description_joins_its_subclass_without_a_finding() {
+    let (ds, report) = read(&doc(&format!(
+        r##"  <cim:Equipment rdf:about="#_{A}">
+    <cim:Equipment.inService>true</cim:Equipment.inService>
+  </cim:Equipment>
+  <cim:ACLineSegment rdf:ID="_{A}">
+    <cim:ACLineSegment.r>1</cim:ACLineSegment.r>
+  </cim:ACLineSegment>"##
+    )));
+    assert!(report.is_empty(), "{report}");
+    let line = ds.by_mrid(&Mrid::parse(A)).unwrap();
+    assert_eq!(line.class(), classes::ACLineSegment);
+    assert!(line.has(attrs::equipment::inService));
+}
+
+#[test]
+fn single_description_reports_every_second_description() {
+    let options = ReadOptions::lenient().with_single_description(true);
+    let (_, report) = read_opts(REDESCRIBED, &options);
+    let d: Vec<_> = report.by_rule(Rule::DuplicateMrid).collect();
+    assert_eq!(d.len(), 1, "{report}");
+    assert!(d[0].related_position.is_some() && d[0].position.is_some());
+    // The value finding is still made.
+    assert_eq!(report.by_rule(Rule::ConflictingValue).count(), 1);
+    // Off by default.
+    let (_, report) = read(REDESCRIBED);
+    assert_eq!(report.by_rule(Rule::DuplicateMrid).count(), 0, "{report}");
+
+    // `rdf:about` twice, and one object each.
+    let about_twice = doc(&format!(
+        r##"  <cim:Terminal rdf:about="#_{A}"/>
+  <cim:Terminal rdf:about="#_{A}"/>
+  <cim:Terminal rdf:ID="_{B}"/>"##
+    ));
+    let (_, report) = read_opts(&about_twice, &options);
+    assert_eq!(report.by_rule(Rule::DuplicateMrid).count(), 1, "{report}");
+}
+
+#[test]
+fn single_description_is_per_document() {
+    let dir = std::env::temp_dir().join(format!("cim-single-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let eq = dir.join("eq.xml");
+    let ssh = dir.join("ssh.xml");
+    std::fs::write(&eq, doc(&format!(r#"  <cim:Terminal rdf:ID="_{A}"/>"#))).unwrap();
+    std::fs::write(
+        &ssh,
+        doc(&format!(
+            r##"  <cim:Terminal rdf:about="#_{A}">
+    <cim:ACDCTerminal.connected>true</cim:ACDCTerminal.connected>
+  </cim:Terminal>"##
+        )),
+    )
+    .unwrap();
+    let mut ds = Dataset::new(SCHEMA);
+    let load = ds
+        .load_files(
+            [&eq, &ssh],
+            &ReadOptions::lenient().with_single_description(true),
+        )
+        .unwrap();
+    assert_eq!(
+        load.report.by_rule(Rule::DuplicateMrid).count(),
+        0,
+        "{}",
+        load.report
+    );
+    assert_eq!(ds.len(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_conflict_between_files_is_still_recorded_by_the_dataset() {
+    let mut ds = Dataset::new(SCHEMA);
+    let one = doc(&format!(
+        "  <cim:ACLineSegment rdf:ID=\"_{A}\">\n    <cim:ACLineSegment.r>1</cim:ACLineSegment.r>\n  </cim:ACLineSegment>"
+    ));
+    read_into(
+        &mut ds,
+        one.as_bytes(),
+        Some("a.xml"),
+        &ReadOptions::lenient(),
+    )
+    .unwrap();
+    let two = one.replace(">1<", ">2<");
+    let outcome = read_into(
+        &mut ds,
+        two.as_bytes(),
+        Some("b.xml"),
+        &ReadOptions::lenient(),
+    )
+    .unwrap();
+    assert!(outcome.report.is_empty(), "{}", outcome.report);
+    assert_eq!(ds.merge_conflicts().len(), 1);
+}
+
+#[test]
+fn a_second_description_against_another_file_is_a_conflict_between_files() {
+    // File one gives `r`; file two describes the line twice and gives `r` only the second
+    // time. That disagrees with file one, not with itself.
+    let mut ds = Dataset::new(SCHEMA);
+    let one = doc(&format!(
+        "  <cim:ACLineSegment rdf:ID=\"_{A}\">\n    <cim:ACLineSegment.r>1</cim:ACLineSegment.r>\n  </cim:ACLineSegment>"
+    ));
+    read_into(
+        &mut ds,
+        one.as_bytes(),
+        Some("a.xml"),
+        &ReadOptions::lenient(),
+    )
+    .unwrap();
+    let two = doc(&format!(
+        r##"  <cim:ACLineSegment rdf:about="#_{A}">
+    <cim:IdentifiedObject.name>L</cim:IdentifiedObject.name>
+  </cim:ACLineSegment>
+  <cim:ACLineSegment rdf:about="#_{A}">
+    <cim:ACLineSegment.r>2</cim:ACLineSegment.r>
+  </cim:ACLineSegment>"##
+    ));
+    let outcome = read_into(
+        &mut ds,
+        two.as_bytes(),
+        Some("b.xml"),
+        &ReadOptions::lenient(),
+    )
+    .unwrap();
+    assert!(outcome.report.is_empty(), "{}", outcome.report);
+    assert_eq!(ds.merge_conflicts().len(), 1);
+    assert_eq!(r_of(&ds), Some(2.0));
+}
+
+#[test]
+fn descriptions_repeated_without_end_stay_within_the_report_bound() {
+    let body: String = (0..100_000)
+        .map(|i| {
+            format!(
+                "  <cim:ACLineSegment rdf:about=\"#_{A}\"><cim:ACLineSegment.r>{i}</cim:ACLineSegment.r></cim:ACLineSegment>\n"
+            )
+        })
+        .collect();
+    let (ds, report) = read(&doc(&body));
+    assert_eq!(report.len(), ReadOptions::DEFAULT_MAX_DIAGNOSTICS + 1);
+    assert_eq!(ds.len(), 1);
 }
 
 // ---------------------------------------------------------------------------

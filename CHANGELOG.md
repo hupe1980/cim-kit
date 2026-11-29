@@ -6,6 +6,34 @@ is [SemVer][semver]; before 1.0 the **minor** version is the breaking one.
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/
 
+## [0.6.0] — 2026-11-29
+
+### Changed
+
+- **Breaking: namespace declarations are scoped to their element.** A prefix used where no
+  declaration on the element or an ancestor binds it is `Error::Xml`, under either
+  strictness; so are `xmlns:p=""` and declarations that rebind `xml` or `xmlns`. 0.5.1 kept
+  every declaration for the rest of the document.
+- **Breaking: an object described twice in one document is checked like a property given
+  twice.** The descriptions are combined in the reader; a single-valued attribute both give
+  differently is `CIM0018` (error) and identically `CIM0008`, with both positions.
+  `Dataset::merge_conflicts` now lists only conflicts between documents; 0.5.1 recorded
+  in-document ones there, without positions, as if two files disagreed.
+- **Breaking:** `CIM0005` also covers an identifier defined twice with `rdf:ID` in one
+  document, which RDF/XML forbids.
+
+### Added
+
+- `ReadOptions::single_description` (`with_single_description`, `cim --single-description`):
+  every second description of an object in one document is `CIM0005`, for exchanges that
+  carry one self-contained `FullModel`.
+
+### Fixed
+
+- A character XML 1.0 cannot represent is removed from attribute values too, identifiers
+  and references included, and reported (`CIM0019`). An identifier holding one was kept,
+  then stripped on write, where it could collide with another object's.
+
 ## [0.5.1] — 2026-11-29
 
 The first release of these changes: `v0.5.0` was tagged but never published.
@@ -140,6 +168,7 @@ Breaking:
 First release: CGMES 3.0 and 2.4.15 from the published RDFS; CIM/XML reader and writer;
 profile-aware validation; typed RDF export; difference models; the `cim` command line.
 
+[0.6.0]: https://github.com/hupe1980/cim-kit/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/hupe1980/cim-kit/compare/v0.4.1...v0.5.1
 [0.4.1]: https://github.com/hupe1980/cim-kit/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/hupe1980/cim-kit/compare/v0.3.0...v0.4.0

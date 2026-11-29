@@ -102,6 +102,7 @@ fn every_quality_check_model_set_is_read_and_none_of_them_is_fatal() {
     let mut undetected = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
     let mut repeats: Vec<String> = Vec::new();
+    let mut duplicates: Vec<String> = Vec::new();
     let mut objects = 0usize;
 
     for dir in &sets {
@@ -118,8 +119,15 @@ fn every_quality_check_model_set_is_read_and_none_of_them_is_fatal() {
             .unwrap_or_else(|e| panic!("{} was fatal: {e}", dir.display()));
         objects += ds.len();
 
+        let set = dir.strip_prefix(&work).unwrap().display().to_string();
+        // The set QoCDC breaks identifiers in on purpose: one `rdf:ID` defined twice, and
+        // one shared by unrelated classes. Its value findings follow from that.
+        let broken_ids = set.ends_with("NonConform_ID");
         for d in report.report.iter() {
-            if matches!(d.rule, Rule::ConflictingValue | Rule::CardinalityExceeded) {
+            if broken_ids && d.rule == Rule::DuplicateMrid {
+                duplicates.push(d.object.as_ref().map(|m| m.canonical()).unwrap_or_default());
+            }
+            if !broken_ids && matches!(d.rule, Rule::ConflictingValue | Rule::CardinalityExceeded) {
                 repeats.push(format!(
                     "{}: {d}",
                     dir.strip_prefix(&work).unwrap().display()
@@ -149,9 +157,22 @@ fn every_quality_check_model_set_is_read_and_none_of_them_is_fatal() {
     // corpus is versioned and this is a "did it actually read anything" check.
     assert!(objects > 35_000, "only {objects} objects read");
 
-    // No quality-check file repeats a single-valued property inside one element; the
-    // reader's repeat check finding one would be a false positive or a new defect.
+    // Outside the broken-identifier set, no quality-check file gives one object a value
+    // twice; the reader finding one would be a false positive or a new defect.
     assert!(repeats.is_empty(), "{repeats:#?}");
+    if archives.contains(&"TC3.zip") {
+        // Once per copy: the set holds the same file loose and zipped.
+        duplicates.sort();
+        duplicates.dedup();
+        assert_eq!(
+            duplicates,
+            [
+                "1bab071e-27a7-4db3-009f-caebc0c872e5",
+                "946e6c6f-5e80-713d-00d8-7378a66f3a80"
+            ],
+            "the duplicated identifiers of TC3_T1_NonConform_ID"
+        );
+    }
 
     // Pinned by name, not by count: the files QoCDC breaks on purpose — an archive holding
     // the text `nonxmlfile`, a bare `&` in a header (loose and zipped), and an unclosed

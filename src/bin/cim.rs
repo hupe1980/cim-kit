@@ -49,6 +49,8 @@ options:
   --ntriples        write N-Triples rather than Turtle
   --merged          `rdf` writes one graph for the whole model, not one per profile
   --strict          fail on anything the schema does not define
+  --single-description
+                    report an object described twice in one file (CIM0005)
   --max-input SIZE  stop reading after SIZE bytes, archives counted decompressed
                     (default 8GiB; e.g. 512MB, 16GiB, unlimited)
   --limit N         how many findings to list (default 20; 0 for all)
@@ -628,6 +630,7 @@ struct Args {
     ntriples: bool,
     merged: bool,
     strict: bool,
+    single_description: bool,
     quiet: bool,
     help: bool,
     version: bool,
@@ -652,6 +655,7 @@ impl Args {
                 "-V" | "--version" => args.version = true,
                 "-q" | "--quiet" => args.quiet = true,
                 "--strict" => args.strict = true,
+                "--single-description" => args.single_description = true,
                 "--ntriples" => args.ntriples = true,
                 "--merged" => args.merged = true,
                 "-o" | "--out" => args.out = Some(PathBuf::from(value(&mut raw, "--out")?)),
@@ -744,7 +748,7 @@ impl Args {
         if let Some(max) = self.max_input {
             o.max_input_bytes = max;
         }
-        Ok(o)
+        Ok(o.with_single_description(self.single_description))
     }
 
     fn out_dir(&self) -> Result<PathBuf, String> {

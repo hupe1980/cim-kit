@@ -599,3 +599,34 @@ fn a_truncated_file_is_named_with_where_it_stops() {
         "{stderr}"
     );
 }
+
+#[test]
+fn single_description_reports_an_object_described_twice() {
+    let dir = scratch("single-description");
+    let file = dir.join("EQ.xml");
+    std::fs::write(
+        &file,
+        format!(
+            r##"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:cim="{NS}">
+  <cim:Terminal rdf:ID="_{LOCATION}"/>
+  <cim:Terminal rdf:about="#_{LOCATION}"/>
+</rdf:RDF>"##
+        ),
+    )
+    .unwrap();
+    let run = |flag: Option<&str>| {
+        let out = cim()
+            .args(["validate", "--rule", "CIM0005"])
+            .args(flag)
+            .arg(&file)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(!run(None).contains("error[CIM0005]"));
+    let flagged = run(Some("--single-description"));
+    assert!(
+        flagged.contains("error[CIM0005] EQ.xml@") && flagged.contains("described again"),
+        "{flagged}"
+    );
+}

@@ -11,6 +11,7 @@
 mod common;
 
 use cim_kit::cgmes3::SCHEMA;
+use cim_kit::error::Rule;
 use cim_kit::prelude::*;
 use cim_kit::reader::read_into;
 
@@ -689,4 +690,171 @@ fn sniffing_reads_a_bounded_prefix() {
     assert!(near.is_some(), "a root in the first MiB is found");
     let far = cim_kit::reader::sniff(declared(2 << 20).as_bytes()).unwrap();
     assert!(far.is_none(), "a root past the first MiB is not looked for");
+}
+
+// ---------------------------------------------------------------------------
+// Namespace scope
+// ---------------------------------------------------------------------------
+
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+
+/// The read's error under both strictness settings, which must agree.
+fn refused(doc: &str) -> cim_kit::Error {
+    let mut errors = [ReadOptions::lenient(), ReadOptions::strict()].map(|options| {
+        let mut ds = Dataset::new(SCHEMA);
+        let err = read_into(&mut ds, doc.as_bytes(), Some("ns.xml"), &options)
+            .expect_err("a namespace error must fail the read");
+        assert_eq!(ds.len(), 0);
+        err
+    });
+    let [lenient, strict] = &mut errors;
+    assert_eq!(lenient.to_string(), strict.to_string());
+    errors.into_iter().next().unwrap()
+}
+
+#[test]
+fn a_declaration_does_not_reach_the_elements_siblings() {
+    // FMS commissioning, against 0.5.1: the second element read as an ACLineSegment.
+    let doc = format!(
+        r#"<rdf:RDF xmlns:rdf="{RDF}">
+  <x:ACLineSegment xmlns:x="http://iec.ch/TC57/CIM100#" rdf:ID="_11111111-1111-4111-8111-111111111111"/>
+  <x:ACLineSegment rdf:ID="_22222222-2222-4222-8222-222222222222"/>
+</rdf:RDF>"#
+    );
+    let err = refused(&doc);
+    assert!(matches!(err, cim_kit::Error::Xml { .. }), "{err:?}");
+    let at = doc.rfind("<x:ACLineSegment").unwrap() as u64;
+    assert_eq!(err.position(), Some(at), "{err}");
+    let text = err.to_string();
+    assert!(
+        text.contains("prefix x") && text.contains("ns.xml"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_rebinding_ends_with_its_element() {
+    // One object moves `cim` to another namespace for itself; the next is unaffected.
+    let doc = format!(
+        r#"<rdf:RDF xmlns:rdf="{RDF}" xmlns:cim="http://iec.ch/TC57/CIM100#">
+  <cim:Vendor xmlns:cim="http://example.com/vendor#" rdf:ID="_11111111-1111-4111-8111-111111111111">
+    <cim:Vendor.note>x</cim:Vendor.note>
+  </cim:Vendor>
+  <cim:ACLineSegment rdf:ID="_22222222-2222-4222-8222-222222222222"/>
+  <cim:Terminal xmlns:cim="http://example.com/vendor#" rdf:ID="_33333333-3333-4333-8333-333333333333"/>
+  <cim:Terminal rdf:ID="_44444444-4444-4444-8444-444444444444"/>
+</rdf:RDF>"#
+    );
+    let (ds, report) = read_lenient(&doc, &ReadOptions::lenient());
+    // The vendor element and the self-closed vendor Terminal are unknown; the rest resolve.
+    assert_eq!(ds.len(), 2, "{report}");
+    assert_eq!(report.by_rule(Rule::UnknownClass).count(), 2, "{report}");
+}
+
+#[test]
+fn an_undeclared_attribute_prefix_is_malformed() {
+    let err = refused(&format!(
+        r#"<rdf:RDF xmlns:rdf="{RDF}" xmlns:cim="http://iec.ch/TC57/CIM100#">
+  <cim:Terminal y:foo="1" rdf:ID="_11111111-1111-4111-8111-111111111111"/>
+</rdf:RDF>"#
+    ));
+    assert!(matches!(err, cim_kit::Error::Xml { .. }), "{err:?}");
+    assert!(err.to_string().contains("y:foo"), "{err}");
+}
+
+#[test]
+fn an_undeclared_prefix_is_malformed_even_where_the_reader_skips() {
+    // Lenient skips an unknown class's subtree unread, but the document is still not
+    // namespace-well-formed. (Strict refuses the class itself first.)
+    let doc = format!(
+        r#"<rdf:RDF xmlns:rdf="{RDF}" xmlns:cim="http://iec.ch/TC57/CIM100#">
+  <cim:Unknown rdf:ID="_11111111-1111-4111-8111-111111111111"><z:a/></cim:Unknown>
+</rdf:RDF>"#
+    );
+    let mut ds = Dataset::new(SCHEMA);
+    let err = read_into(&mut ds, doc.as_bytes(), None, &ReadOptions::lenient()).unwrap_err();
+    assert!(matches!(err, cim_kit::Error::Xml { .. }), "{err:?}");
+}
+
+#[test]
+fn forbidden_declarations_are_malformed() {
+    for decl in [
+        r#"xmlns:p="""#,
+        r#"xmlns:xml="http://example.com/""#,
+        r#"xmlns:p="http://www.w3.org/XML/1998/namespace""#,
+        r#"xmlns:xmlns="http://example.com/""#,
+        r#"xmlns="http://www.w3.org/2000/xmlns/""#,
+    ] {
+        let err = refused(&format!(
+            r#"<rdf:RDF xmlns:rdf="{RDF}"><rdf:Description {decl}/></rdf:RDF>"#
+        ));
+        assert!(matches!(err, cim_kit::Error::Xml { .. }), "{decl}: {err:?}");
+    }
+}
+
+#[test]
+fn the_reserved_and_default_namespaces_behave_as_xml_defines_them() {
+    // `xml:` needs no declaration; `xmlns=""` undeclares the default namespace, so an
+    // unprefixed element below it is in no namespace and merely unknown.
+    let doc = format!(
+        r#"<rdf:RDF xmlns:rdf="{RDF}" xmlns="http://iec.ch/TC57/CIM100#" xml:lang="en">
+  <Terminal rdf:ID="_11111111-1111-4111-8111-111111111111"/>
+  <Terminal xmlns="" rdf:ID="_22222222-2222-4222-8222-222222222222"/>
+  <Terminal rdf:ID="_33333333-3333-4333-8333-333333333333"/>
+</rdf:RDF>"#
+    );
+    let (ds, report) = read_lenient(&doc, &ReadOptions::lenient());
+    assert_eq!(ds.len(), 2, "{report}");
+    assert_eq!(report.by_rule(Rule::UnknownClass).count(), 1, "{report}");
+}
+
+#[test]
+fn an_undeclared_prefix_is_shown_escaped() {
+    let err = refused(&format!(
+        "<rdf:RDF xmlns:rdf=\"{RDF}\"><a\u{1b}[2J:b/></rdf:RDF>"
+    ));
+    let text = err.to_string();
+    assert!(!text.contains('\u{1b}'), "{text:?}");
+}
+
+#[test]
+fn declarations_on_a_wrapper_hold_for_the_document_inside_it() {
+    let doc = format!(
+        r#"<wrap xmlns:rdf="{RDF}" xmlns:cim="http://iec.ch/TC57/CIM100#">
+<rdf:RDF>
+  <cim:Terminal rdf:ID="_11111111-1111-4111-8111-111111111111"/>
+</rdf:RDF>
+</wrap>"#
+    );
+    let (ds, report) = read_lenient(&doc, &ReadOptions::strict());
+    assert_eq!(ds.len(), 1, "{report}");
+}
+
+#[test]
+fn a_character_xml_cannot_hold_is_removed_from_an_identifier_and_reported() {
+    // Found by the `roundtrip` fuzz target: the identifier with U+0000 was kept, stripped
+    // on write, and then collided with the real `_7fae…` in the output.
+    let doc = format!(
+        "<rdf:RDF xmlns:rdf=\"{RDF}\" xmlns:cim=\"http://iec.ch/TC57/CIM100#\">
+  <cim:Terminal rdf:ID=\"_7fae7c9d-952f-4321-830d-aa667d21969d\"/>
+  <cim:Terminal rdf:about=\"#_7fae7c9\u{0}d-952f-4321-830d-aa667d21969d\"/>
+  <cim:Terminal rdf:ID=\"_baa7aef1-a\u{1e}cd-4981-97c0-ccec7b5ad4e0\"/>
+</rdf:RDF>"
+    );
+    let (ds, report) = read_lenient(&doc, &ReadOptions::lenient());
+    assert_eq!(
+        report.by_rule(Rule::IllegalXmlCharacter).count(),
+        2,
+        "{report}"
+    );
+    assert!(
+        ds.iter()
+            .all(|(_, o)| !cim_kit::xml::has_illegal(&o.mrid().as_written()))
+    );
+
+    let mut out = Vec::new();
+    cim_kit::writer::write(&ds, &mut out, &WriteOptions::default()).unwrap();
+    let (back, report) = read_lenient(std::str::from_utf8(&out).unwrap(), &ReadOptions::lenient());
+    assert!(!report.has_errors(), "{report}");
+    assert_eq!(back.len(), ds.len());
 }

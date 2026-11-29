@@ -13,7 +13,7 @@ use std::io::{self, BufRead, Read};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-use crate::dataset::Dataset;
+use crate::dataset::{Dataset, ObjectId};
 use crate::error::{Diagnostic, Error, Report, Result, Rule};
 use crate::header::{
     DM_NS, DifferenceModel, HeaderProperty, MD_NS, ModelHeader, ModelKind, QualifiedName,
@@ -25,6 +25,10 @@ use crate::schema::{AttrId, AttrKind, ClassId, Primitive, ProfileId, ProfileMask
 use crate::value::Value;
 
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+/// Bound to `xml` by definition; Namespaces in XML 1.0 §3.
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+/// Bound to `xmlns` by definition, and never declarable.
+const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
 
 /// Stand-in identifier for a diagnostic raised where no object is under construction.
 static UNKNOWN_MRID: Mrid = Mrid::nil();
@@ -66,6 +70,12 @@ pub struct ReadOptions {
     /// Defaults to [`ReadOptions::DEFAULT_MAX_INPUT_BYTES`], so a small archive that
     /// inflates enormously cannot demand unbounded memory.
     pub max_input_bytes: u64,
+    /// Report every second description of an object in one document as `CIM0005`.
+    ///
+    /// For exchanges that carry one self-contained `FullModel`, where describing an mRID
+    /// twice is an export defect. Off by default: IEC 61970-552 lets a document refer with
+    /// `rdf:about` to an object it defines, and such descriptions are combined either way.
+    pub single_description: bool,
 }
 
 impl Default for ReadOptions {
@@ -77,6 +87,7 @@ impl Default for ReadOptions {
             report_non_conforming_mrids: false,
             max_diagnostics: ReadOptions::DEFAULT_MAX_DIAGNOSTICS,
             max_input_bytes: ReadOptions::DEFAULT_MAX_INPUT_BYTES,
+            single_description: false,
         }
     }
 }
@@ -120,6 +131,13 @@ impl ReadOptions {
     /// Cap the bytes one load call accepts. Zero means no limit.
     pub fn with_max_input_bytes(mut self, max: u64) -> Self {
         self.max_input_bytes = max;
+        self
+    }
+
+    /// Report every second description of an object in one document; see
+    /// [`ReadOptions::single_description`].
+    pub fn with_single_description(mut self, on: bool) -> Self {
+        self.single_description = on;
         self
     }
 }
@@ -253,9 +271,9 @@ pub struct ReadOutcome {
 /// # Errors
 ///
 /// [`Error::Truncated`] when the input ends before the document does, [`Error::Xml`] when
-/// it is not well-formed, under either strictness; [`Error::NotCimXml`] when it is not
-/// CIM/XML or, strict, names what the schema does not define; [`Error::InputTooLarge`]
-/// past the budget.
+/// it is not well-formed (namespaces included), under either strictness;
+/// [`Error::NotCimXml`] when it is not CIM/XML or, strict, names what the schema does not
+/// define; [`Error::InputTooLarge`] past the budget.
 pub fn read_into<R: BufRead>(
     dataset: &mut Dataset,
     input: R,
@@ -420,12 +438,16 @@ struct State {
     saw_root: bool,
     header: Option<ModelHeader>,
     difference: Option<DifferenceModel>,
-    /// Objects read so far, each with where it starts. Held until the document is
+    /// Object elements read so far, in document order. Held until the document is
     /// complete, so a read that fails never reaches the dataset.
-    staged: Vec<(Object, u64)>,
-    /// Object under construction, and where its element starts.
+    staged: Vec<Staged>,
+    /// The single-valued attributes of every staged element, with where each was given;
+    /// one buffer for all, so staging an object allocates nothing more.
+    staged_seen: Vec<(AttrId, u64)>,
+    /// Object under construction, where its element starts, and whether `rdf:ID` named it.
     object: Option<Object>,
     object_start: u64,
+    object_defined: bool,
     /// The object's single-valued attributes stored so far, with where each was given.
     seen: Vec<(AttrId, u64)>,
     /// Compounds under construction, innermost last. Compounds nest: a `StreetAddress`
@@ -440,6 +462,56 @@ struct State {
     diff_subject: Option<(Mrid, Option<QualifiedName>, bool)>,
     /// Which statement set of a difference model is being read.
     diff_set: DiffSet,
+}
+
+/// One object element of the document, held until the document is complete.
+struct Staged {
+    object: Object,
+    /// Where the element starts.
+    start: u64,
+    /// Whether `rdf:ID` named it, which defines rather than refers.
+    defined: bool,
+    /// Its entries in `State::staged_seen`.
+    seen: std::ops::Range<u32>,
+}
+
+/// What this document has said about one object so far, so that a second description
+/// is checked against the first.
+struct Described {
+    start: u64,
+    defined: bool,
+    /// Where each single-valued attribute's kept value was given: the first description's
+    /// entries in `State::staged_seen`, then those later descriptions added.
+    seen: std::ops::Range<u32>,
+    more: Vec<(AttrId, u64)>,
+}
+
+impl Described {
+    fn new(s: &Staged) -> Described {
+        Described {
+            start: s.start,
+            defined: s.defined,
+            seen: s.seen.clone(),
+            more: Vec::new(),
+        }
+    }
+}
+
+/// The objects one document has committed, by handle: those it created are dense from
+/// the first new handle, those it merged into are few.
+struct DocumentObjects {
+    base: usize,
+    created: Vec<Described>,
+    merged: HashMap<u32, Described>,
+}
+
+impl DocumentObjects {
+    fn get_mut(&mut self, id: ObjectId) -> Option<&mut Described> {
+        match id.index().checked_sub(self.base) {
+            Some(i) => self.created.get_mut(i),
+            None => self.merged.get_mut(&(id.index() as u32)),
+        }
+    }
 }
 
 /// A compound under construction: the attribute it is the value of, where it starts,
@@ -497,8 +569,14 @@ struct Parser<'a> {
     header_only: bool,
     /// Whether the report has already been closed off at `max_diagnostics`.
     truncated: bool,
-    /// Prefix bytes -> namespace IRI, as declared in the document.
-    ns: HashMap<Vec<u8>, String>,
+    /// The namespace bindings in scope, innermost last: the depth of the element that
+    /// declared each, its prefix and its IRI. A document binds a handful, so a scan from
+    /// the end is cheaper than hashing, and leaving an element truncates its bindings.
+    ns: Vec<(usize, Box<str>, String)>,
+    /// Where the current element's `rdf:ID`, `rdf:about` and `rdf:resource` values sit in
+    /// its start tag, found while checking its prefixes, so reading them does not parse
+    /// the attributes again. An empty span means absent.
+    rdf_spans: Cell<[(u32, u32); 3]>,
     /// Raw element QName -> resolution. Instance documents repeat a small set of element
     /// names many thousands of times, so this cache removes nearly all lookup cost.
     cache: HashMap<Vec<u8>, Resolved>,
@@ -506,6 +584,9 @@ struct Parser<'a> {
     /// reported once the element is handled. `attr` borrows the parser immutably so that
     /// it can lend from the element, hence the cell.
     undefined_entities: RefCell<Vec<String>>,
+    /// The first character XML 1.0 cannot represent removed from an attribute value since
+    /// the last element, reported with it.
+    illegal_in_attribute: Cell<Option<char>>,
 }
 
 impl<'a> Parser<'a> {
@@ -522,33 +603,68 @@ impl<'a> Parser<'a> {
             report: Report::default(),
             header_only,
             truncated: false,
-            ns: HashMap::new(),
+            ns: Vec::new(),
+            rdf_spans: Cell::new([(0, 0); 3]),
             cache: HashMap::new(),
             undefined_entities: RefCell::new(Vec::new()),
+            illegal_in_attribute: Cell::new(None),
         }
     }
 
-    /// Report the undefined entities `attr` met in the element just handled. Hot and
-    /// almost always a no-op, so the check is inline and the work is not.
+    /// Report what `attr_value` repaired in the element just handled. Hot and almost
+    /// always a no-op, so the check is inline and the work is not.
     #[inline]
-    fn flush_undefined_entities(&mut self, pos: u64) {
-        if !self.undefined_entities.get_mut().is_empty() {
-            self.report_undefined_entities(pos);
+    fn flush_attribute_findings(&mut self, pos: u64) {
+        if !self.undefined_entities.get_mut().is_empty()
+            || self.illegal_in_attribute.get().is_some()
+        {
+            self.report_attribute_findings(pos);
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn report_undefined_entities(&mut self, pos: u64) {
+    fn report_attribute_findings(&mut self, pos: u64) {
         let names = std::mem::take(self.undefined_entities.get_mut());
         for name in names {
             self.diag(undefined_entity(&name), pos);
         }
+        if let Some(c) = self.illegal_in_attribute.take() {
+            self.diag(
+                Diagnostic::warning(
+                    Rule::IllegalXmlCharacter,
+                    format!(
+                        "an attribute value holds {}, which XML 1.0 cannot represent in any \
+                         form; removed",
+                        crate::xml::describe_char(c)
+                    ),
+                ),
+                pos,
+            );
+        }
     }
 
-    /// An attribute's value, normalized per XML 1.0, with undefined entities kept
-    /// literally and reported (as in element text) rather than failing the document.
+    /// An attribute's value, normalized per XML 1.0, treated as element text is: undefined
+    /// entities are kept literally and characters XML cannot represent are removed, both
+    /// reported rather than failing the document. Unremoved, such a character in an
+    /// identifier would be stripped on write and could collide with another object's.
     fn attr_value<'e>(
+        &self,
+        attr: &quick_xml::events::attributes::Attribute<'e>,
+    ) -> Result<Cow<'e, str>> {
+        let value = self.normalized_attr_value(attr)?;
+        match crate::xml::find_illegal(&value) {
+            None => Ok(value),
+            Some((_, c)) => {
+                if self.illegal_in_attribute.get().is_none() {
+                    self.illegal_in_attribute.set(Some(c));
+                }
+                Ok(Cow::Owned(crate::xml::strip_illegal(&value).into_owned()))
+            }
+        }
+    }
+
+    fn normalized_attr_value<'e>(
         &self,
         attr: &quick_xml::events::attributes::Attribute<'e>,
     ) -> Result<Cow<'e, str>> {
@@ -599,13 +715,15 @@ impl<'a> Parser<'a> {
             Some((prefix, local)) => (prefix, local),
             None => ("", qname),
         };
-        let ns = self.ns.get(prefix.as_bytes())?;
-        Some((ns.as_str(), local))
+        Some((self.namespace(prefix)?, local))
     }
 
-    fn resolve(&mut self, qname: &str) -> Resolved {
+    /// Resolve an element name against the schema; an undeclared prefix is malformed.
+    ///
+    /// Every binding change empties the cache, so a name found there is still bound.
+    fn resolve(&mut self, qname: &str) -> Result<Resolved> {
         if let Some(r) = self.cache.get(qname.as_bytes()) {
-            return *r;
+            return Ok(*r);
         }
         let resolved = match self.expand(qname) {
             // A dot separates class from property: `cim:ACLineSegment.r`.
@@ -617,10 +735,14 @@ impl<'a> Parser<'a> {
                 Some(c) => Resolved::Class(c),
                 None => Resolved::Unknown,
             },
-            None => Resolved::Unknown,
+            // Unprefixed with no default namespace is merely unknown; a prefix is unbound.
+            None => {
+                self.check_prefix(qname, qname)?;
+                Resolved::Unknown
+            }
         };
         self.cache.insert(qname.as_bytes().to_vec(), resolved);
-        resolved
+        Ok(resolved)
     }
 
     fn run<R: BufRead>(&mut self, input: R, dataset: Option<&mut Dataset>) -> Result<ReadOutcome> {
@@ -671,9 +793,9 @@ impl<'a> Parser<'a> {
 
                 Event::Start(e) => {
                     let next = self
-                        .on_open(&e, false, ctx, &mut st, pos)
+                        .on_open(&e, false, ctx, &mut st, pos, stack.len())
                         .map_err(|err| err.locate(source.as_deref(), pos))?;
-                    self.flush_undefined_entities(pos);
+                    self.flush_attribute_findings(pos);
                     open.push(e.name().as_ref(), pos);
                     stack.push(ctx);
                     ctx = next;
@@ -684,9 +806,10 @@ impl<'a> Parser<'a> {
                     // stack is untouched.
                     let saved = ctx;
                     let entered = self
-                        .on_open(&e, true, ctx, &mut st, pos)
+                        .on_open(&e, true, ctx, &mut st, pos, stack.len())
                         .map_err(|err| err.locate(source.as_deref(), pos))?;
-                    self.flush_undefined_entities(pos);
+                    self.flush_attribute_findings(pos);
+                    self.close_scope(stack.len());
                     match entered {
                         // `<cim:Class rdf:ID="…"/>`: complete now, or the next object
                         // would overwrite it.
@@ -763,6 +886,7 @@ impl<'a> Parser<'a> {
                         _ => {}
                     }
                     ctx = stack.pop().unwrap_or(Ctx::Outside);
+                    self.close_scope(stack.len());
                     open.pop();
                     root_closed |= stack.is_empty();
                 }
@@ -814,8 +938,13 @@ impl<'a> Parser<'a> {
         if let Some(ds) = dataset {
             // One slot per document, headerless or not, so slots match `Dataset::headers`.
             let slot = ds.push_header(self.slot_header(header.as_ref()));
-            for (object, pos) in st.staged {
-                self.commit(object, slot, ds, pos);
+            let mut doc = DocumentObjects {
+                base: ds.slot_count(),
+                created: Vec::with_capacity(st.staged.len()),
+                merged: HashMap::new(),
+            };
+            for s in st.staged {
+                self.commit(s, &mut st.staged_seen, &mut doc, slot, ds);
             }
             // Not applied here (`Dataset::apply_difference` does that); kept so a model
             // set with change files can be written back whole.
@@ -835,7 +964,7 @@ impl<'a> Parser<'a> {
     /// Report, once at the root, that this document belongs to a different schema vintage
     /// (instead of one "unknown class" warning per element).
     fn check_vintage(&mut self, pos: u64) {
-        let declared: Vec<&str> = self.ns.values().map(String::as_str).collect();
+        let declared: Vec<&str> = self.ns.iter().map(|(.., iri)| iri.as_str()).collect();
         // Comparative: the shared header vocabulary gives every vintage some score.
         let Some(actual) = Schema::detect(declared.iter().copied()) else {
             return;
@@ -889,10 +1018,18 @@ impl<'a> Parser<'a> {
 
     /// The object under construction is complete: hold it until the document is.
     fn stage(&mut self, st: &mut State) {
-        if let Some(mut o) = st.object.take() {
-            o.mark_profile(st.profile_mask);
-            st.staged.push((o, st.object_start));
-        }
+        let Some(mut object) = st.object.take() else {
+            return;
+        };
+        object.mark_profile(st.profile_mask);
+        let from = st.staged_seen.len() as u32;
+        st.staged_seen.extend_from_slice(&st.seen);
+        st.staged.push(Staged {
+            object,
+            start: st.object_start,
+            defined: st.object_defined,
+            seen: from..st.staged_seen.len() as u32,
+        });
     }
 
     /// Finish the innermost compound and attach it to whatever encloses it.
@@ -945,29 +1082,7 @@ impl<'a> Parser<'a> {
         };
         let Some(earlier) = earlier else { return };
         let schema = self.schema;
-        let def = schema.attr(attr);
-        let d = if earlier == value {
-            Diagnostic::warning(
-                Rule::CardinalityExceeded,
-                format!(
-                    "{} is given again with the same value {}, first at byte {first}; it \
-                     permits one",
-                    def.name,
-                    crate::value::display_value(schema, value)
-                ),
-            )
-        } else {
-            Diagnostic::error(
-                Rule::ConflictingValue,
-                format!(
-                    "{} is given twice: {} at byte {first}, then {}; the later is kept",
-                    def.name,
-                    crate::value::display_value(schema, earlier),
-                    crate::value::display_value(schema, value)
-                ),
-            )
-        };
-        let mut d = d.with_attribute(def.name).with_related_position(first);
+        let mut d = repeat_finding(schema, attr, earlier, value, first);
         if let Some(o) = st.object.as_ref() {
             d = d
                 .with_class(schema.class(o.class()).name)
@@ -976,16 +1091,38 @@ impl<'a> Parser<'a> {
         self.diag(d, pos);
     }
 
-    /// Store a finished object, reporting an identifier collision that is not a merge.
+    /// Store a finished object: new, merged into another document's, or joined to an
+    /// earlier description in this one.
     ///
     /// The same object across files is how profiles compose; the same identifier on
     /// *unrelated* classes is a defect.
-    fn commit(&mut self, mut object: Object, slot: usize, ds: &mut Dataset, pos: u64) {
+    fn commit(
+        &mut self,
+        s: Staged,
+        seen: &mut [(AttrId, u64)],
+        doc: &mut DocumentObjects,
+        slot: usize,
+        ds: &mut Dataset,
+    ) {
+        let Some(id) = ds.find(s.object.mrid()) else {
+            doc.created.push(Described::new(&s));
+            let mut object = s.object;
+            object.from_file = true;
+            object.shrink_for_load();
+            let id = ds.insert_new(object);
+            ds.record_source(slot, id);
+            return;
+        };
+        if let Some(held) = doc.get_mut(id) {
+            self.redescribe(ds, id, held, s, seen);
+            return;
+        }
+        let described = Described::new(&s);
+        let mut object = s.object;
         object.from_file = true;
         object.shrink_for_load();
-        if let Some(existing) = ds.by_mrid(object.mrid()) {
-            let incoming = object.class();
-            let held = existing.class();
+        if let Some(existing) = ds.get(id) {
+            let (incoming, held) = (object.class(), existing.class());
             if !self.schema.is_a(incoming, held) && !self.schema.is_a(held, incoming) {
                 let d = Diagnostic::error(
                     Rule::DuplicateMrid,
@@ -998,11 +1135,94 @@ impl<'a> Parser<'a> {
                 )
                 .with_class(self.schema.class(incoming).name)
                 .with_object(object.mrid().clone());
-                self.diag(d, pos);
+                self.diag(d, s.start);
             }
         }
-        let id = ds.insert(object);
+        for c in ds.absorb(id, object) {
+            ds.record_conflict(c);
+        }
+        doc.merged.insert(id.index() as u32, described);
         ds.record_source(slot, id);
+    }
+
+    /// Join a second description of an object to the first, reporting what a single
+    /// description would not have said: a value given twice, an identifier defined twice,
+    /// two unrelated classes, or (opted in) the repeat itself.
+    #[cold]
+    fn redescribe(
+        &mut self,
+        ds: &mut Dataset,
+        id: ObjectId,
+        held: &mut Described,
+        s: Staged,
+        seen: &mut [(AttrId, u64)],
+    ) {
+        let schema = self.schema;
+        let Some(current) = ds.get(id) else { return };
+        let (held_class, class) = (current.class(), s.object.class());
+        let name = schema.class(class).name;
+        let mrid = s.object.mrid();
+        let first = held.start;
+        let twice = if s.defined && held.defined {
+            Some(format!(
+                "{} is defined again with rdf:ID; first defined at byte {first}",
+                mrid.canonical()
+            ))
+        } else if !schema.is_a(class, held_class) && !schema.is_a(held_class, class) {
+            Some(format!(
+                "{} is described as {} at byte {first} and again as {name}, which are \
+                 unrelated classes",
+                mrid.canonical(),
+                schema.class(held_class).name
+            ))
+        } else if self.options.single_description {
+            Some(format!(
+                "{} is described again; first described at byte {first}",
+                mrid.canonical()
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = twice {
+            let d = Diagnostic::error(Rule::DuplicateMrid, message)
+                .with_class(name)
+                .with_object(mrid.clone())
+                .with_related_position(first);
+            self.diag(d, s.start);
+        }
+        // What the document gave first is what the object holds now: a later value
+        // replaces an earlier one, from this document or another.
+        let mut reported = Vec::new();
+        for k in s.seen.clone() {
+            let (attr, pos) = seen[k as usize];
+            let (first_seen, more) = (
+                &mut seen[held.seen.start as usize..held.seen.end as usize],
+                &mut held.more,
+            );
+            let Some(entry) = first_seen
+                .iter_mut()
+                .chain(more.iter_mut())
+                .find(|(a, _)| *a == attr)
+            else {
+                held.more.push((attr, pos));
+                continue;
+            };
+            if let (Some(earlier), Some(later)) = (current.get(attr), s.object.get(attr)) {
+                let d = repeat_finding(schema, attr, earlier, later, entry.1)
+                    .with_class(name)
+                    .with_object(mrid.clone());
+                self.diag(d, pos);
+                reported.push(attr);
+            }
+            entry.1 = pos;
+        }
+        held.defined |= s.defined;
+        // Those reported above carry positions; the rest are with another document.
+        for c in ds.absorb(id, s.object) {
+            if !reported.contains(&c.attr) {
+                ds.record_conflict(c);
+            }
+        }
     }
 
     /// Handle an opening (or self-closing) element. Returns the context to enter.
@@ -1013,6 +1233,7 @@ impl<'a> Parser<'a> {
         ctx: Ctx,
         st: &mut State,
         pos: u64,
+        depth: usize,
     ) -> Result<Ctx> {
         let qname = e.name();
         let qname = qname.as_ref();
@@ -1020,8 +1241,21 @@ impl<'a> Parser<'a> {
         // Namespaces normally sit on the root, but XML allows them anywhere; a cheap byte
         // scan for `xmlns` keeps the general case off the hot path.
         if !st.saw_root || declares_namespace(e) {
-            self.collect_namespaces(e)?;
+            self.collect_namespaces(e, depth)?;
         }
+        // Body, object and compound elements are resolved, which checks their prefix.
+        let resolves = st.saw_root
+            && !self.header_only
+            && match ctx {
+                Ctx::Body => true,
+                Ctx::Object => st.object.is_some(),
+                Ctx::Compound => !st.compounds.is_empty(),
+                _ => false,
+            };
+        if !resolves {
+            self.check_prefix(qname, qname)?;
+        }
+        self.check_attribute_prefixes(e, qname)?;
         if !st.saw_root {
             if let Some((ns, local)) = self.expand(qname)
                 && ns == RDF_NS
@@ -1199,7 +1433,7 @@ impl<'a> Parser<'a> {
             return Ok(Ctx::Skip);
         }
 
-        match self.resolve(qname) {
+        match self.resolve(qname)? {
             Resolved::Class(class) => {
                 let def = self.schema.class(class);
                 // A compound has no identity; it only appears inside its property.
@@ -1237,11 +1471,12 @@ impl<'a> Parser<'a> {
                         pos,
                     );
                 }
-                let mrid = self.object_identity(e, def.name, pos)?;
+                let (mrid, defined) = self.object_identity(e, def.name, pos)?;
                 let mut o = Object::new(class, mrid);
                 o.mark_profile(st.profile_mask);
                 st.object = Some(o);
                 st.object_start = pos;
+                st.object_defined = defined;
                 st.seen.clear();
                 Ok(Ctx::Object)
             }
@@ -1319,7 +1554,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Prop> {
         let qname = e.name();
         let qname = qname.as_ref();
-        let Resolved::Attr(attr) = self.resolve(qname) else {
+        let Resolved::Attr(attr) = self.resolve(qname)? else {
             let name = shown(qname);
             if self.options.strictness == Strictness::Strict {
                 return Err(Error::not_cim(format!("unknown property element <{name}>")));
@@ -1402,13 +1637,14 @@ impl<'a> Parser<'a> {
         Ok(Prop::Text(attr))
     }
 
-    /// Determine an object's mRID from `rdf:ID` or `rdf:about`.
+    /// Determine an object's mRID from `rdf:ID` or `rdf:about`, and whether `rdf:ID`
+    /// (which defines rather than refers) gave it.
     fn object_identity(
         &mut self,
         e: &BytesStart<'_>,
         class: &'static str,
         pos: u64,
-    ) -> Result<Mrid> {
+    ) -> Result<(Mrid, bool)> {
         for (name, raw) in [
             ("rdf:ID", self.attr(e, RDF_NS, "ID")?),
             ("rdf:about", self.attr(e, RDF_NS, "about")?),
@@ -1445,7 +1681,7 @@ impl<'a> Parser<'a> {
                     pos,
                 );
             }
-            return Ok(m);
+            return Ok((m, name == "rdf:ID"));
         }
         // No identifier: the document position stands in, unique per file so such objects
         // do not merge. Deliberately not a UUID, so later checks still see the defect.
@@ -1461,7 +1697,7 @@ impl<'a> Parser<'a> {
             .with_class(class),
             pos,
         );
-        Ok(Mrid::parse(&placeholder))
+        Ok((Mrid::parse(&placeholder), false))
     }
 
     /// Turn an `rdf:resource` IRI into a value for `attr`.
@@ -1606,22 +1842,95 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Record the namespace bindings declared on an element.
+    /// The namespace `prefix` is bound to here; `xml` is bound by definition.
+    #[inline]
+    fn namespace(&self, prefix: &str) -> Option<&str> {
+        match self.ns.iter().rev().find(|(_, p, _)| **p == *prefix) {
+            Some((.., iri)) => Some(iri),
+            None => (prefix == "xml").then_some(XML_NS),
+        }
+    }
+
+    /// Bring an element's namespace declarations into scope until it ends.
     ///
-    /// One flat map, not a scope stack: CIM/XML declares everything on `rdf:RDF`, and
-    /// rebinding a prefix deeper down is outside 552.
-    fn collect_namespaces(&mut self, e: &BytesStart<'_>) -> Result<()> {
+    /// A declaration below the root means nothing to the element's siblings; see
+    /// [`Parser::close_scope`].
+    fn collect_namespaces(&mut self, e: &BytesStart<'_>, depth: usize) -> Result<()> {
         for attr in e.attributes().with_checks(false) {
             let attr = attr?;
             let key = attr.key.as_ref();
+            let prefix = match key.strip_prefix("xmlns:") {
+                Some(prefix) => prefix,
+                None if key == "xmlns" => "",
+                None => continue,
+            };
             let value = self.attr_value(&attr)?.into_owned();
-            if let Some(prefix) = key.strip_prefix("xmlns:") {
-                self.ns.insert(prefix.as_bytes().to_vec(), value);
-            } else if key == "xmlns" {
-                self.ns.insert(Vec::new(), value);
-            }
+            check_binding(prefix, &value)?;
+            self.ns.push((depth, prefix.into(), value));
+            // A cached resolution may rest on the binding just shadowed.
+            self.cache.clear();
         }
         Ok(())
+    }
+
+    /// The element at `depth` has ended: its declarations go out of scope.
+    #[inline]
+    fn close_scope(&mut self, depth: usize) {
+        if self.ns.last().is_some_and(|(d, ..)| *d >= depth) {
+            self.end_scope(depth);
+        }
+    }
+
+    #[cold]
+    fn end_scope(&mut self, depth: usize) {
+        let keep = self.ns.partition_point(|(d, ..)| *d < depth);
+        self.ns.truncate(keep);
+        self.cache.clear();
+    }
+
+    /// Refuse an attribute whose prefix is not in scope, noting where the `rdf:` values
+    /// the reader asks for are on the way.
+    #[inline]
+    fn check_attribute_prefixes(&self, e: &BytesStart<'_>, qname: &str) -> Result<()> {
+        let tag: &str = e;
+        let mut spans = [(0, 0); 3];
+        for attr in e.attributes().with_checks(false) {
+            let attr = attr?;
+            let key = attr.key.as_ref();
+            let Some((prefix, local)) = key.split_once(':') else {
+                continue;
+            };
+            if prefix == "xmlns" {
+                continue;
+            }
+            match self.namespace(prefix) {
+                Some(RDF_NS) => {
+                    if let (Some(i), Cow::Borrowed(value)) = (rdf_slot(local), &attr.value) {
+                        // The first occurrence, as a lookup by name would find.
+                        if spans[i] == (0, 0) {
+                            let at = value.as_ptr() as usize - tag.as_ptr() as usize;
+                            spans[i] = (at as u32, (at + value.len()) as u32 + 1);
+                        }
+                    }
+                }
+                Some(_) => {}
+                None => return Err(unbound_prefix(prefix, key, qname)),
+            }
+        }
+        self.rdf_spans.set(spans);
+        Ok(())
+    }
+
+    /// Refuse a name whose prefix is not in scope: the document is not
+    /// namespace-well-formed (Namespaces in XML 1.0, "Prefix Declared").
+    #[inline]
+    fn check_prefix(&self, name: &str, element: &str) -> Result<()> {
+        match name.split_once(':') {
+            Some((prefix, _)) if self.namespace(prefix).is_none() => {
+                Err(unbound_prefix(prefix, name, element))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Read an attribute by namespace and local name, expanding its prefix.
@@ -1633,6 +1942,20 @@ impl<'a> Parser<'a> {
         ns: &str,
         local: &str,
     ) -> Result<Option<Cow<'e, str>>> {
+        if ns == RDF_NS
+            && let Some(i) = rdf_slot(local)
+        {
+            let (start, end) = self.rdf_spans.get()[i];
+            if end == 0 {
+                return Ok(None);
+            }
+            let tag: &'e str = e;
+            let attr = quick_xml::events::attributes::Attribute {
+                key: quick_xml::name::QName(["rdf:ID", "rdf:about", "rdf:resource"][i]),
+                value: Cow::Borrowed(&tag[start as usize..end as usize - 1]),
+            };
+            return self.attr_value(&attr).map(Some);
+        }
         for attr in e.attributes().with_checks(false) {
             let attr = attr?;
             let key = attr.key.as_ref();
@@ -1642,7 +1965,7 @@ impl<'a> Parser<'a> {
             if name != local {
                 continue;
             }
-            if self.ns.get(prefix.as_bytes()).map(String::as_str) != Some(ns) {
+            if self.namespace(prefix) != Some(ns) {
                 continue;
             }
             return Ok(Some(self.attr_value(&attr)?));
@@ -1770,6 +2093,89 @@ fn escape_undefined_entities(raw: &str) -> (String, Vec<String>) {
     }
     out.push_str(rest);
     (out, names)
+}
+
+/// The slot an `rdf:` attribute has in `Parser::rdf_spans`; others are looked up.
+#[inline]
+fn rdf_slot(local: &str) -> Option<usize> {
+    match local {
+        "ID" => Some(0),
+        "about" => Some(1),
+        "resource" => Some(2),
+        _ => None,
+    }
+}
+
+#[cold]
+fn unbound_prefix(prefix: &str, name: &str, element: &str) -> Error {
+    let what = if name == element {
+        String::new()
+    } else {
+        format!(" of attribute {}", shown(name))
+    };
+    Error::xml(format!(
+        "prefix {}{what} on <{}> is not declared",
+        shown(prefix),
+        shown(element)
+    ))
+}
+
+/// Refuse a declaration Namespaces in XML 1.0 forbids: undeclaring a prefix, and any
+/// binding that touches the reserved `xml` and `xmlns` names.
+fn check_binding(prefix: &str, iri: &str) -> Result<()> {
+    let problem = if prefix == "xmlns" {
+        "the prefix xmlns cannot be declared"
+    } else if prefix == "xml" && iri != XML_NS {
+        "the prefix xml cannot be bound to another namespace"
+    } else if prefix != "xml" && iri == XML_NS {
+        "only the prefix xml can be bound to the XML namespace"
+    } else if iri == XMLNS_NS {
+        "the xmlns namespace cannot be bound"
+    } else if !prefix.is_empty() && iri.is_empty() {
+        "a prefixed namespace declaration cannot be empty"
+    } else {
+        return Ok(());
+    };
+    let attr = if prefix.is_empty() {
+        "xmlns".to_owned()
+    } else {
+        format!("xmlns:{}", shown(prefix))
+    };
+    Err(Error::xml(format!("{attr}: {problem}")))
+}
+
+/// The finding for a single-valued attribute given `later` after `earlier` (at `first`):
+/// `CIM0018` when they differ, `CIM0008` when they are equal.
+fn repeat_finding(
+    schema: &Schema,
+    attr: AttrId,
+    earlier: &Value,
+    later: &Value,
+    first: u64,
+) -> Diagnostic {
+    let def = schema.attr(attr);
+    let shown = |v| crate::value::display_value(schema, v);
+    let d = if earlier == later {
+        Diagnostic::warning(
+            Rule::CardinalityExceeded,
+            format!(
+                "{} is given again with the same value {}, first at byte {first}; it permits one",
+                def.name,
+                shown(later)
+            ),
+        )
+    } else {
+        Diagnostic::error(
+            Rule::ConflictingValue,
+            format!(
+                "{} is given twice: {} at byte {first}, then {}; the later is kept",
+                def.name,
+                shown(earlier),
+                shown(later)
+            ),
+        )
+    };
+    d.with_attribute(def.name).with_related_position(first)
 }
 
 /// Whether an element carries an `xmlns` declaration, without parsing its attributes.
