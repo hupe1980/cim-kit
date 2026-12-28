@@ -240,11 +240,28 @@ impl Mrid {
     /// assert!(a.is_conforming());
     /// ```
     pub fn new_v5(namespace: &Mrid, name: &[u8]) -> Mrid {
-        let ns = namespace.as_uuid_bytes().copied().unwrap_or([0u8; 16]);
+        let mut hash = NameHash::new(namespace);
+        hash.update(name);
+        hash.finish()
+    }
+}
+
+/// [`Mrid::new_v5`] over a name supplied in pieces, so a long one is never held whole.
+pub(crate) struct NameHash(Sha1);
+
+impl NameHash {
+    pub(crate) fn new(namespace: &Mrid) -> NameHash {
         let mut h = Sha1::new();
-        h.update(&ns);
-        h.update(name);
-        let digest = h.finish();
+        h.update(namespace.as_uuid_bytes().unwrap_or(&[0u8; 16]));
+        NameHash(h)
+    }
+
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub(crate) fn finish(self) -> Mrid {
+        let digest = self.0.finish();
         let mut bytes = [0u8; 16];
         bytes.copy_from_slice(&digest[..16]);
         // Version 5, RFC 4122 variant.

@@ -1,11 +1,7 @@
 name: Release
 
-# Releases are cut by pushing a tag. Nothing here runs on `main`, because publishing to
-# crates.io is irreversible: a version number, once taken, can be yanked but never reused.
-#
-# `workflow_dispatch` exists for a dry run — it builds and verifies everything and stops
-# short of both publish steps, so the release path itself can be exercised without
-# spending a version number on finding out that it works.
+# Cut by pushing a `v*` tag; publishing to crates.io is irreversible. A manual run builds
+# and verifies everything without publishing.
 on:
   push:
     tags: ["v*"]
@@ -36,16 +32,11 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
 
-      # The tag and the manifest are two places that state the version, and a release
-      # where they disagree is one where `cargo install cim-kit@1.2.3` and the GitHub
-      # release page describe different code. Checked first because it costs nothing and
-      # is the mistake most easily made.
+      # Checked first: a release whose tag and manifest disagree cannot be repaired.
       - name: Tag matches the manifest version
         id: version
         run: |
-          # Selected by name: `--no-deps` still reports every workspace member, and
-          # `packages[0]` is whichever one Cargo happens to list first — which is `xtask`,
-          # whose version is 0.0.0 and would make every tag mismatch.
+          # By name: `--no-deps` lists every workspace member, `xtask` included.
           manifest="$(cargo metadata --no-deps --format-version 1 | python3 -c '
           import json, sys
           pkgs = json.load(sys.stdin)["packages"]
@@ -60,9 +51,7 @@ jobs:
           fi
           echo "releasing $manifest"
 
-      # The same gates CI runs, repeated here rather than assumed: a tag can be pushed at
-      # a commit CI never saw, and `--locked` is what makes the released build the one
-      # whose dependency versions were tested.
+      # The gates CI runs, repeated under `--locked`: a tag can point at a commit CI never saw.
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -76,39 +65,31 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-      # What the published API did between the last release and this one, read off the
-      # registry rather than off the changelog. Pre-1.0 it reports nothing — a minor bump
-      # permits every breaking change, so every lint is skipped — and it is wired now
-      # anyway, because the release that first means to keep compatibility is the worst
-      # possible moment to discover the wiring does not work. It also never sees this
-      # crate's other contract: a release can be breaking because the *bytes it writes*
-      # changed, with every signature intact, which is what 0.3.0 is. See
-      # `concepts/STABILITY.md`.
+      # Reported, not enforced: before 1.0 a minor version may break the API.
       - name: API changes against the published baseline
         uses: obi1kenobi/cargo-semver-checks-action@v2
         with:
-          # Named, because the workspace also holds `xtask`, which is never published and
-          # has no baseline to compare against.
+          # `xtask` is unpublished and has no baseline.
           package: cim-kit
           feature-group: all-features
-          # Reported, not enforced, while the minor version is the breaking one.
+          # Show every lint.
           verbose: true
         continue-on-error: true
 
-      # `cargo publish --dry-run` builds the tarball exactly as the registry will receive
-      # it, from a clean checkout of what it contains — so a file the library needs but
-      # `exclude` drops fails here rather than on crates.io, where it cannot be fixed
-      # without a new version.
+      # Builds the tarball as the registry receives it, so a file `exclude` wrongly drops fails
+      # here.
       - name: Publishable tarball
         run: cargo publish --dry-run --locked
 
-  # Built from the tag so `cim --version` matches the release, and before publishing, so a
-  # platform that cannot build stops the release rather than leaving the crate published
-  # with binaries missing.
+  # Before publishing, so a platform that cannot build stops the release.
   binaries:
     name: ${{ matrix.target }}
     needs: verify
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -130,16 +111,28 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      # Both vintages, because a downloaded binary cannot be recompiled for the other one;
-      # `cli` brings in `zip`, since a model set handed to a tool is as likely to be an
-      # archive as a directory.
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: cargo-auditable@0.7.7,cargo-cyclonedx@0.5.10
+
+      # Both vintages: a downloaded binary cannot be recompiled. `auditable` embeds the
+      # dependency list in the binary.
       - name: Build
-        run: cargo build --release --locked --bin cim --target ${{ matrix.target }}
+        run: cargo auditable build --release --locked --bin cim --target ${{ matrix.target }}
              --no-default-features --features cli,cgmes3,cgmes2
 
-      # A checksum beside each archive, because the release page is where someone
-      # scripting an install gets the file and there is otherwise nothing to check it
-      # against.
+      - name: Bill of materials
+        shell: bash
+        run: |
+          cargo cyclonedx --format json --spec-version 1.6 --describe binaries \
+            --target ${{ matrix.target }} --no-default-features --features cli,cgmes3,cgmes2
+          git diff --exit-code Cargo.lock
+          mkdir -p dist
+          exe=cim; [ "${{ runner.os }}" = "Windows" ] && exe=cim.exe
+          python3 packaging/sbom.py cim_bin.cdx.json "target/${{ matrix.target }}/release/$exe" \
+            "dist/cim-${{ needs.verify.outputs.version }}-${{ matrix.target }}.cdx.json"
+
+      # A checksum beside each archive, for scripted installs.
       - name: Package
         shell: bash
         run: |
@@ -171,7 +164,18 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*.sha256
+            dist/*.cdx.json
           if-no-files-found: error
+
+      # Which workflow, commit and runner built these files, signed and publicly logged.
+      # Check one with `gh attestation verify <file> --repo hupe1980/cim-kit`.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: github.event_name == 'push'
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.cdx.json
 
   # The irreversible step, last, and only for a real tag.
   publish:
@@ -216,7 +220,7 @@ jobs:
           gh release create "v$VERSION" dist/* \
             --title "cim-kit $VERSION" \
             --generate-notes \
-            --notes "Install the library with \`cargo add cim-kit\`, or the command line with \`cargo install cim-kit --features cli\`. Prebuilt \`cim\` binaries are attached, each with a SHA-256 checksum."
+            --notes "Install the library with \`cargo add cim-kit\`, or the command line with \`cargo install cim-kit --features cli\`. Prebuilt \`cim\` binaries are attached, each with a SHA-256 checksum, a CycloneDX bill of materials and a build attestation."
 
   # Formula/cim-kit.rb in hupe1980/homebrew-tap, written from the release's checksums.
   # The environment `homebrew` holds HOMEBREW_APP_ID and HOMEBREW_APP_PRIVATE_KEY: a GitHub

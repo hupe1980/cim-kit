@@ -67,9 +67,16 @@ for d in ds.validate().iter() {
 //! # Changing a model, not resending it
 //!
 //! IEC 61970-552's `dm:DifferenceModel` is the incremental form of exchange.
-//! [`Dataset::difference_to`] ([`diff`]) computes one from a before and an after, and
-//! [`Dataset::apply_difference`] applies it; applying a computed difference to its base
-//! reproduces the target (tested against the published conformity models).
+//! [`Dataset::difference_to`] ([`diff`]) computes one from a before and an after, deletions,
+//! class changes and compounds included, and [`Dataset::apply_difference`] applies it;
+//! applying a computed difference to its base reproduces the target (tested against the
+//! published models). A change set for another model is [`Error::NotApplicable`].
+//!
+//! # Saving
+//!
+//! [`Dataset::save_as_loaded`] writes the file set back, [`Dataset::save_all_profiles`] and
+//! [`Dataset::save_zip`] one file per profile. Each returns a [`SaveReport`], whose
+//! `unwritten` counts the objects no file could take whole.
 //!
 //! # Leaving for the wider RDF world
 //!
@@ -90,7 +97,8 @@ for d in ds.validate().iter() {
 //!   ENTSO-E's SHACL rules are out of scope: export with [`rdf`] and use a SHACL engine.
 //! * A read succeeds only for a whole, well-formed document — truncated input is
 //!   [`Error::Truncated`], broken XML [`Error::Xml`] — and a read that fails leaves the
-//!   dataset as it was.
+//!   dataset as it was. [`Dataset::open`], [`Dataset::load`] and [`Dataset::load_dir`] fail
+//!   when any file does; [`Dataset::load_files`] reads the rest and lists what failed.
 //! * Reading is tolerant by default ([`ReadOptions::lenient`]); every deviation becomes a
 //!   [`Diagnostic`] with a stable rule code (`CIM0001`–`CIM0022`) and, from parsing, a
 //!   byte offset ([`line_and_column`] turns it into a line). [`ReadOptions::max_diagnostics`]
@@ -124,6 +132,7 @@ pub mod mrid;
 pub mod object;
 pub mod rdf;
 pub mod reader;
+pub mod save;
 pub mod schema;
 pub mod validate;
 pub mod value;
@@ -170,17 +179,19 @@ mod site_doctests {
 #[allow(unused_imports)]
 pub use generated::*;
 
-pub use dataset::{Dataset, InverseIndex, LinkPolicy, MergeConflict, ObjectId};
+pub use dataset::{Dataset, InverseIndex, MergeConflict, ObjectId};
 pub use diff::{DiffOptions, DiffReport};
 pub use error::{Diagnostic, Error, Report, Result, Rule, Severity, line_and_column};
 pub use header::{
-    DifferenceModel, HeaderProperty, HeaderValue, ModelHeader, ModelKind, Statement, StatementValue,
+    Description, DifferenceModel, HeaderProperty, HeaderValue, ModelHeader, ModelKind, Statement,
+    StatementValue,
 };
-pub use load::{LoadReport, SaveReport, instance_files};
+pub use load::{LoadReport, instance_files};
 pub use mrid::{Mrid, MridForm};
 pub use object::{Compound, Object, Slot};
 pub use rdf::{RdfOptions, Syntax};
 pub use reader::{ReadOptions, Strictness};
+pub use save::SaveReport;
 pub use schema::{AttrId, AttrKind, ClassId, Mult, Primitive, ProfileId, ProfileMask, Schema};
 pub use validate::{ValidateOptions, validate, validate_with};
 pub use value::{Real, Value};
@@ -193,8 +204,8 @@ pub use xml::IdentifierForm;
 /// `Result` is deliberately absent, so it does not shadow `std::result::Result`; use
 /// [`cim_kit::Result`](crate::Result) explicitly.
 pub mod prelude {
-    pub use crate::dataset::{Dataset, LinkPolicy, ObjectId};
-    pub use crate::error::{Diagnostic, Report, Severity};
+    pub use crate::dataset::{Dataset, ObjectId};
+    pub use crate::error::{Diagnostic, Report, Rule, Severity};
     pub use crate::mrid::Mrid;
     pub use crate::object::Object;
     pub use crate::reader::ReadOptions;

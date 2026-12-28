@@ -4,15 +4,9 @@
 //! cargo run --example to_rdf --features cgmes3 -- <model-directory> [PROFILE] > eq.ttl
 //! ```
 //!
-//! CIM/XML carries **no datatype information at all** — every value is element text — while
-//! ENTSO-E's SHACL shapes constrain thousands of properties by `sh:datatype`. A graph
-//! loaded straight from CIM/XML fails all of them, because every literal in it is a string.
-//! The profile is the only thing that knows, and this crate holds the profile.
-//!
-//! Export is **per profile**, not per model, and that is the part that is easy to get
-//! wrong: a CGMES profile constrains a reference's target to the classes *it* declares, so
-//! validating a merged graph against one profile's shapes reports violations no instance
-//! file could have had.
+//! ENTSO-E's SHACL shapes constrain properties by `sh:datatype`; the types come from the
+//! profile. Export is per profile, because a profile constrains a reference's target to the
+//! classes *it* declares.
 
 use cim_kit::cgmes3::SCHEMA;
 use cim_kit::prelude::*;

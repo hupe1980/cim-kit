@@ -6,7 +6,7 @@
 
 use std::marker::PhantomData;
 
-use crate::dataset::{Dataset, ObjectId};
+use crate::dataset::Dataset;
 use crate::mrid::Mrid;
 use crate::object::Object;
 use crate::schema::ClassId;
@@ -89,26 +89,6 @@ impl<'a, T: TypedView<'a>> TypedRef<T> {
     }
 }
 
-/// Iterate every object of a class as a typed view, subclasses included.
-pub fn iter_view<'a, T: TypedView<'a>>(dataset: &'a Dataset) -> impl Iterator<Item = T> + 'a {
-    dataset.iter_class(T::CLASS).map(|(_, o)| T::from_object(o))
-}
-
-/// Iterate every object of a class with its handle.
-pub fn iter_view_ids<'a, T: TypedView<'a>>(
-    dataset: &'a Dataset,
-) -> impl Iterator<Item = (ObjectId, T)> + 'a {
-    dataset
-        .iter_class(T::CLASS)
-        .map(|(id, o)| (id, T::from_object(o)))
-}
-
-/// Look up one object by mRID as a typed view.
-pub fn view_by_mrid<'a, T: TypedView<'a>>(dataset: &'a Dataset, mrid: &Mrid) -> Option<T> {
-    let o = dataset.by_mrid(mrid)?;
-    T::try_from_object(dataset.schema(), o)
-}
-
 impl Dataset {
     /// Every object of `T`'s class, including subclasses, as typed views.
     ///
@@ -131,12 +111,12 @@ for line in dataset.view::<ACLineSegment>() {
 "#
     )]
     pub fn view<'a, T: TypedView<'a>>(&'a self) -> impl Iterator<Item = T> + 'a {
-        iter_view::<T>(self)
+        self.iter_class(T::CLASS).map(|(_, o)| T::from_object(o))
     }
 
     /// Look up one object by mRID as a typed view, checking its class.
     pub fn view_by_mrid<'a, T: TypedView<'a>>(&'a self, mrid: &Mrid) -> Option<T> {
-        view_by_mrid::<T>(self, mrid)
+        T::try_from_object(self.schema(), self.by_mrid(mrid)?)
     }
 
     /// Count objects of `T`'s class.

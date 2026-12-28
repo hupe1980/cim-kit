@@ -4,16 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
-{#- Zola exposes the current item as `page` or `section`, never both, so each is guarded
-    rather than reached for. Every page in this site declares a `description`, which is what
-    makes the per-page meta worth having at all. -#}
+{#- `extra.seo_title` is the title in search results; the page's own title is its heading. -#}
 {%- set page_title = config.title -%}
 {%- set page_desc = config.description -%}
 {%- if page is defined -%}
-  {%- set page_title = page.title -%}
+  {%- set page_title = page.extra.seo_title | default(value=page.title) -%}
   {%- set page_desc = page.description or config.description -%}
 {%- elif section is defined -%}
-  {%- set page_title = section.title -%}
+  {%- set page_title = section.extra.seo_title | default(value=section.title) -%}
   {%- set page_desc = section.description or config.description -%}
 {%- endif -%}
 {%- set page_url = current_url | default(value=config.base_url) -%}
@@ -21,7 +19,7 @@
 
 <title>{% if is_home %}{{ page_title }}{% else %}{{ page_title }} · cim-kit{% endif %}</title>
 <meta name="description" content="{{ page_desc }}">
-<meta name="keywords" content="{{ config.extra.keywords }}">
+<meta name="robots" content="{% block robots %}index, follow, max-snippet:-1, max-image-preview:large{% endblock %}">
 <meta name="author" content="{{ config.author }}">
 <link rel="canonical" href="{{ page_url | safe }}">
 
@@ -41,33 +39,14 @@
 <meta name="twitter:image" content="{{ get_url(path='og.png') | safe }}">
 
 <link rel="icon" href="{{ get_url(path='favicon.svg') | safe }}" type="image/svg+xml">
-<link rel="alternate" type="application/atom+xml" title="{{ config.title }}" href="{{ get_url(path='atom.xml') | safe }}">
 <link rel="stylesheet" href="{{ get_url(path='css/main.css', cachebust=true) | safe }}">
-{#- Syntax colours come as two disjoint class sets, both present on every token, so exactly
-    one stylesheet may be active at a time. The media queries pick the right one before any
-    script runs; the toggle below swaps them when a reader overrides the system setting. -#}
+{#- Exactly one of these may be active; the theme toggle swaps them. -#}
 <link id="hl-light" rel="stylesheet" href="{{ get_url(path='giallo-light.css') | safe }}" media="(prefers-color-scheme: light)">
 <link id="hl-dark" rel="stylesheet" href="{{ get_url(path='giallo-dark.css') | safe }}" media="(prefers-color-scheme: dark)">
 
-{#- Structured data. The home page describes the software; a documentation page describes
-    itself and says what it is part of, which is what lets a search engine show the page
-    rather than the project for a specific query. -#}
 <script type="application/ld+json">
 {% block structured_data -%}
-{
-  "@context": "https://schema.org",
-  "@type": "SoftwareSourceCode",
-  "name": "cim-kit",
-  "description": {{ config.description | json_encode | safe }},
-  "url": "{{ config.base_url | safe }}",
-  "codeRepository": "{{ config.extra.repository }}",
-  "programmingLanguage": "Rust",
-  "runtimePlatform": "Rust 1.88+",
-  "license": "https://spdx.org/licenses/MIT.html",
-  "author": { "@type": "Person", "name": {{ config.author | json_encode | safe }} },
-  "keywords": {{ config.extra.keywords | json_encode | safe }},
-  "applicationCategory": "DeveloperApplication"
-}
+{ "@context": "https://schema.org", "@type": "WebPage", "name": {{ page_title | json_encode | safe }}, "url": "{{ page_url | safe }}" }
 {%- endblock %}
 </script>
 
@@ -140,7 +119,6 @@ try {
       <a href="{{ config.extra.repository }}" rel="noopener">Source</a>
       <a href="{{ config.extra.api_docs }}" rel="noopener">API reference</a>
       <a href="{{ config.extra.crate }}" rel="noopener">crates.io</a>
-      <a href="{{ get_url(path='atom.xml') | safe }}">Feed</a>
     </nav>
   </div>
 </footer>

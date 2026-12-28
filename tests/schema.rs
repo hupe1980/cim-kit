@@ -21,15 +21,10 @@ fn schemas() -> Vec<&'static Schema> {
     out
 }
 
-/// A profile set is data, and `ProfileMask` is 64 bits — so the design's promise that
-/// twenty-nine published profiles "still leave room for a private one" is a claim about a
-/// bound that nothing else checks.
+/// Every vintage fits the 64 bits of `ProfileMask`.
 ///
-/// It matters more than an off-by-one usually would. Rust masks an over-wide shift in
-/// release builds, so a sixty-fifth profile would not fail: it would take profile 0's bit
-/// and silently merge two profiles' data everywhere provenance is consulted — the writer's
-/// file selection, the differ's scope, the RDF export's per-profile slice. `ProfileId::mask`
-/// asserts, and this makes the assertion unreachable rather than merely present.
+/// Rust masks an over-wide shift in release builds, so a sixty-fifth profile would take
+/// profile 0's bit and merge two profiles' data wherever provenance is consulted.
 #[test]
 fn schemas_fit_the_profile_mask() {
     for s in schemas() {

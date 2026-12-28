@@ -85,7 +85,7 @@ const ARTIFACTS: &[Artifact] = &[
     },
     // Public ENTSO-E technical documents.
     Artifact {
-        // v2.0.0 (CIM WG approved 2026-01-27): the revision the documentation cites (D41).
+        // v2.0.0 (CIM WG approved 2026-01-27): the revision the documentation cites.
         url: "https://eepublicdownloads.entsoe.eu/clean-documents/CIM_documents/Grid_Model_CIM/RDF-SyntaxUserGuide_v_2-0-0.pdf",
         dest: "docs/RDF-SyntaxUserGuide_v2-0-0.pdf",
         kind: Kind::File,
@@ -198,7 +198,7 @@ pub fn verify(specs: &Path) -> Result<()> {
 
 /// Note when a path the generator reads no longer exists on the library's default branch.
 ///
-/// A tag keeps resolving after upstream deletes its target (D53). A note, not an error.
+/// A tag keeps resolving after upstream deletes its target. A note, not an error.
 fn check_upstream_layout(specs: &Path) {
     let repo = specs.join("application-profiles-library");
     if !repo.join(".git").is_dir() {

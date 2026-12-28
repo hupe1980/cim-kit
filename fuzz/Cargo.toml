@@ -3,6 +3,7 @@ name = "cim-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
+license = "MIT OR Apache-2.0"
 
 [package.metadata]
 cargo-fuzz = true
@@ -10,10 +11,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 cim-kit = { path = ".." }
-# The roundtrip target proves its output is well-formed XML with the checks turned *on*,
-# which is the opposite setting from the one the reader runs with. Same library, different
-# question — and it is the question a tolerant reader cannot answer about its own output.
-quick-xml = "0.41"
+# Checks the well-formedness of the roundtrip target's output.
+quick-xml = "0.43"
 
 [[bin]]
 name = "read_cimxml"
@@ -25,6 +24,13 @@ bench = false
 [[bin]]
 name = "roundtrip"
 path = "fuzz_targets/roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "difference"
+path = "fuzz_targets/difference.rs"
 test = false
 doc = false
 bench = false

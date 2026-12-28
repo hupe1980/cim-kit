@@ -152,10 +152,8 @@ pub struct Object {
     pub(crate) profiles: ProfileMask,
     /// Whether this object came from a file, rather than being built programmatically.
     ///
-    /// Which file is recorded by the dataset rather than here — see
-    /// [`Dataset::objects_from`](crate::Dataset::objects_from) — because an object appears
-    /// in as many files as there are profiles describing it, and a per-object set would
-    /// cost more than the index does.
+    /// Which file is recorded by the dataset; see
+    /// [`Dataset::objects_from`](crate::Dataset::objects_from).
     pub(crate) from_file: bool,
 }
 
@@ -199,6 +197,11 @@ impl Object {
 
     pub(crate) fn mark_profile(&mut self, mask: ProfileMask) {
         self.profiles |= mask;
+    }
+
+    /// No file serving `mask` describes this object any more.
+    pub(crate) fn unmark_profile(&mut self, mask: ProfileMask) {
+        self.profiles &= !mask;
     }
 
     /// All stored slots, in attribute order.
@@ -304,20 +307,77 @@ impl Object {
         n
     }
 
-    /// Remove one specific `(attr, value)` occurrence, e.g. when applying a
-    /// difference model's reverse statements. Returns whether one was removed.
+    /// Remove `value` from `attr`, every occurrence of it. Returns whether it was there.
     pub fn remove_value(&mut self, attr: AttrId, value: &Value) -> bool {
+        self.retract(attr, value, 0)
+    }
+
+    /// Take back `profiles`' statement of a value: the value goes unless a file of another
+    /// profile gives it too. Zero takes back everyone's. Returns whether it was there.
+    pub(crate) fn retract(&mut self, attr: AttrId, value: &Value, profiles: ProfileMask) -> bool {
         let r = self.range(attr);
-        match self.values[r.clone()]
-            .iter()
-            .position(|s| s.value == *value)
-        {
-            Some(i) => {
-                self.values.remove(r.start + i);
-                true
+        let mut found = false;
+        for i in r.rev() {
+            let s = &mut self.values[i];
+            if s.value != *value {
+                continue;
             }
-            None => false,
+            found = true;
+            let others = s.profiles & !profiles;
+            if profiles != 0 && others != 0 && others != s.profiles {
+                s.profiles = others;
+            } else {
+                self.values.remove(i);
+            }
         }
+        found
+    }
+
+    /// Store a value a change set asserts. A value already held widens its provenance; a
+    /// single-valued one that differs is replaced and returned.
+    pub(crate) fn assert(&mut self, slot: Slot, many: bool) -> Option<Value> {
+        if self
+            .get_all(slot.attr)
+            .iter()
+            .any(|s| s.value == slot.value)
+        {
+            self.merge_provenance(slot.attr, &slot.value, slot.profiles);
+            return None;
+        }
+        if many {
+            self.push_slot(slot);
+            return None;
+        }
+        let mut slot = slot;
+        let old = self.get_slot(slot.attr).cloned();
+        // Every file that gave the attribute still carries it.
+        slot.profiles |= old.as_ref().map_or(0, |s| s.profiles);
+        self.set_slot(slot);
+        old.map(|s| s.value)
+    }
+
+    /// `profiles` no longer describe this object: drop their values, and those `here` says
+    /// belong to them. Zero drops everything. Returns how many values went.
+    pub(crate) fn withdraw(
+        &mut self,
+        profiles: ProfileMask,
+        here: impl Fn(&Slot) -> bool,
+    ) -> usize {
+        let before = self.values.len();
+        if profiles == 0 {
+            self.values.clear();
+            self.profiles = 0;
+            return before;
+        }
+        self.values.retain_mut(|s| {
+            if s.profiles == 0 {
+                return !here(s);
+            }
+            s.profiles &= !profiles;
+            s.profiles != 0
+        });
+        self.unmark_profile(profiles);
+        before - self.values.len()
     }
 
     /// Keep the slots `keep` accepts, returning the rest in storage order.

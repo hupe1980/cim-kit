@@ -1,21 +1,11 @@
-//! ENTSO-E's quality-check corpus: real exports, deliberately broken.
+//! ENTSO-E's quality-check corpus: real exports, some broken on purpose.
 //!
-//! The conformity models are correct by construction — they are what a *conforming*
-//! producer emits, and every reader defect this crate has had lived in the complement of
-//! that set. QoCDC is the complement: 100 model sets built for ENTSO-E's Quality of CGMES
-//! Datasets Check, from real TSO exports (ELIA, 50Hertz, TenneT), each with a conformant
-//! variant and non-conformant ones designed to make a checker say something.
+//! 100 model sets built for the Quality of CGMES Datasets Check from real TSO exports, each
+//! with a conformant variant and non-conformant ones.
 //!
-//! It was fetched by `cargo xtask fetch-specs` and read by nothing until this file existed,
-//! which is the shape of a gate that looks like coverage. Pointing the reader at it found
-//! two defects immediately, both about *sets* rather than documents: a single unreadable
-//! file aborted the whole load with a message that did not name it, and vintage detection
-//! gave up on the first file instead of asking the next one.
-//!
-//! What is asserted is deliberately about robustness rather than about findings. The
-//! validation rules these models exercise are ENTSO-E's, not this crate's — running them is
-//! a SHACL engine's job — so what matters here is that every set is *read*, that the two
-//! deliberately unreadable files are named rather than fatal, and that nothing panics.
+//! What is asserted is robustness: every set is read, the deliberately unreadable files are
+//! named rather than fatal, and nothing panics. The validation rules these sets exercise are
+//! ENTSO-E's, and running them is a SHACL engine's job.
 
 #![cfg(all(feature = "cgmes2", feature = "cgmes3", feature = "zip"))]
 
@@ -106,7 +96,7 @@ fn every_quality_check_model_set_is_read_and_none_of_them_is_fatal() {
     let mut objects = 0usize;
 
     for dir in &sets {
-        let files = cim_kit::instance_files(dir);
+        let files = cim_kit::instance_files(dir).unwrap();
         // Detection over the whole set, not its first file: one of these sets begins with
         // an archive that is deliberately not XML.
         let Some(schema) = cim_kit::load::detect_vintage(&files) else {
@@ -203,27 +193,17 @@ fn every_quality_check_model_set_is_read_and_none_of_them_is_fatal() {
 }
 
 /// Every file of the quality corpus that reads cleanly is re-exported as the document it
-/// was.
+/// was. Real exports do what the conformity models do not:
 ///
-/// The conformity models are what a *conforming* producer emits, and they turn out not to
-/// exercise two things real exports do constantly. This test is where both were found
-/// (D55, D56, D57):
+/// * a boundary set introduces a node and says nothing else about it:
+///   `<cim:ConnectivityNode rdf:ID="_x"/>`;
+/// * a header under-declares its profiles, naming only `EquipmentCore/3/1` while carrying
+///   `LoadArea`, which must still be written with `rdf:ID`;
+/// * a boundary file writes `rdf:ID="7d06eea0-…"`, which is not an `NCName`. It is repaired on
+///   write, and the repair must be reported.
 ///
-/// * a boundary set introduces a node and says nothing else about it —
-///   `<cim:ConnectivityNode rdf:ID="_x"/>` with no property children — and selecting what
-///   to write by *content* dropped 512 of 591 of them from the file that introduced them,
-///   while the other file kept referring to them with `rdf:about`;
-/// * a real header under-declares its profiles, naming only `EquipmentCore/3/1` while
-///   carrying `LoadArea`, which lives in Equipment Operation — and the identity form then
-///   flipped to `rdf:about`, pointing at a definition no file in the set contains;
-/// * a real boundary file writes `rdf:ID="7d06eea0-…"` with no leading underscore, which
-///   is not an XML `NCName` and therefore not a usable `rdf:ID`. That one *is* repaired on
-///   write, because writing it back would be writing an invalid document — so what is
-///   asserted here is that the repair was **reported**, not that it did not happen.
-///
-/// Sets that do not read cleanly are skipped rather than judged: QoCDC breaks files on
-/// purpose, and a document this crate could not fully read is not evidence about how it
-/// writes.
+/// Sets that do not read cleanly are skipped: a document not fully read says nothing about
+/// how it is written.
 #[test]
 fn every_readable_quality_check_file_re_exports_as_the_document_it_was() {
     let Some(corpus) = corpus() else {
@@ -248,7 +228,7 @@ fn every_readable_quality_check_file_re_exports_as_the_document_it_was() {
 
     for dir in model_sets(&work) {
         let rel = dir.strip_prefix(&work).unwrap().display().to_string();
-        let inputs = cim_kit::instance_files(&dir);
+        let inputs = cim_kit::instance_files(&dir).unwrap();
         let Some(schema) = cim_kit::load::detect_vintage(&inputs) else {
             continue;
         };
@@ -262,8 +242,8 @@ fn every_readable_quality_check_file_re_exports_as_the_document_it_was() {
         {
             continue;
         }
-        // Files whose identifiers this crate had to repair on the way in: the input is not
-        // writable as it stands, so the output is *supposed* to differ (D56).
+        // Files whose identifiers had to be repaired: the input is not writable as it stands, so
+        // the output is *supposed* to differ.
         let repaired_files: std::collections::BTreeSet<String> = report
             .report
             .iter()
@@ -351,15 +331,10 @@ fn every_readable_quality_check_file_re_exports_as_the_document_it_was() {
     );
 }
 
-/// The other two questions this corpus can answer: does a real export differ from itself,
-/// and is its RDF projection interchange?
+/// A real export does not differ from itself, and its RDF export is valid N-Triples.
 ///
-/// Reading found two defects (D43, D44) and comparing documents found three more (D55–D57).
-/// A corpus answers the question you ask it, so these are the remaining ones this crate has
-/// gates for — and they matter most here because QoCDC is overwhelmingly CGMES 2.4.15, the
-/// vintage whose RDF export no SHACL engine can check: every one of its published shapes
-/// files is invalid SHACL (D51), so the N-Triples grammar over real 2.4.15 data is the
-/// strongest structural evidence available for that half of the crate.
+/// The grammar check matters here because most of QoCDC is CGMES 2.4.15, whose published
+/// shapes files are all invalid SHACL.
 #[test]
 fn the_quality_corpus_does_not_differ_from_itself_and_exports_as_interchange() {
     let Some(corpus) = corpus() else {
@@ -382,7 +357,7 @@ fn the_quality_corpus_does_not_differ_from_itself_and_exports_as_interchange() {
 
     for dir in model_sets(&work) {
         let rel = dir.strip_prefix(&work).unwrap().display().to_string();
-        let inputs = cim_kit::instance_files(&dir);
+        let inputs = cim_kit::instance_files(&dir).unwrap();
         let Some(schema) = cim_kit::load::detect_vintage(&inputs) else {
             continue;
         };
@@ -399,7 +374,11 @@ fn the_quality_corpus_does_not_differ_from_itself_and_exports_as_interchange() {
 
         // A model differs from itself by nothing — the identity law of the difference
         // machinery, over inputs nobody designed for it.
-        if !ds.difference_to(&ds, &Default::default()).is_empty() {
+        if !ds
+            .difference_to(&ds, &Default::default())
+            .unwrap()
+            .is_empty()
+        {
             problems.push(format!("{rel}: a model differs from itself"));
         }
 
@@ -425,4 +404,76 @@ fn the_quality_corpus_does_not_differ_from_itself_and_exports_as_interchange() {
     assert!(problems.is_empty(), "{}", problems.join("\n  "));
     assert!(sets > 80, "only {sets} model sets qualified");
     assert!(triples > 200_000, "only {triples} triples exported");
+}
+
+/// The command line over the same corpus: whatever a set holds, `cim` reads it, says what it
+/// found as one JSON document, and writes it back, with an exit status that means what the
+/// documentation says.
+#[cfg(feature = "cli")]
+#[test]
+fn the_command_line_survives_every_quality_check_model_set() {
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let Some(corpus) = corpus() else {
+        eprintln!("skipping: QoCDC corpus not present (cargo xtask fetch-specs)");
+        return;
+    };
+    let work = std::env::temp_dir().join(format!("cim-qocdc-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    for name in archives() {
+        let file = std::fs::File::open(corpus.join(name)).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).unwrap();
+        zip.extract(work.join("in")).unwrap();
+    }
+    let sets = model_sets(&work.join("in"));
+    let problems = std::sync::Mutex::new(Vec::new());
+    let (next, run) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(set) = sets.get(n) else { break };
+                    let out = work.join(format!("out-{n}"));
+                    let commands: [(&str, Vec<&std::ffi::OsStr>); 3] = [
+                        ("validate", vec!["--json".as_ref()]),
+                        ("info", vec!["--json".as_ref()]),
+                        ("export", vec!["--out".as_ref(), out.as_os_str()]),
+                    ];
+                    for (command, rest) in commands {
+                        let cim = Command::new(env!("CARGO_BIN_EXE_cim"))
+                            .arg(command)
+                            .arg(set)
+                            .args(rest)
+                            .output()
+                            .unwrap();
+                        run.fetch_add(1, Ordering::Relaxed);
+                        let stdout = String::from_utf8_lossy(&cim.stdout);
+                        let errors = !stdout.contains("\"errors\":0,");
+                        let expected = match command {
+                            "export" => matches!(cim.status.code(), Some(0 | 1)),
+                            _ => cim.status.code() == Some(i32::from(errors)),
+                        };
+                        if !expected || !common::json_is_well_formed(&stdout) && command != "export"
+                        {
+                            let stderr = String::from_utf8_lossy(&cim.stderr);
+                            problems.lock().unwrap().push(format!(
+                                "cim {command} {}: {:?}: {}",
+                                set.strip_prefix(&work).unwrap().display(),
+                                cim.status.code(),
+                                stderr.lines().next().unwrap_or("bad output"),
+                            ));
+                        }
+                    }
+                    let _ = std::fs::remove_dir_all(&out);
+                }
+            });
+        }
+    });
+    let _ = std::fs::remove_dir_all(&work);
+    let mut problems = problems.into_inner().unwrap();
+    problems.sort();
+    println!("{} runs over {} model sets", run.into_inner(), sets.len());
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

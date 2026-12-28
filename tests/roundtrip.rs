@@ -364,13 +364,10 @@ fn a_multi_profile_file_is_not_split_apart() {
     assert!(text(&both).contains("<cim:ACLineSegment.r>"));
 }
 
-/// A model built in memory must export as documents this crate's own validator accepts.
+/// A model built in memory exports as documents this crate's own validator accepts.
 ///
-/// IEC 61970-552 requires `md:FullModel rdf:about`, and a header without one was written
-/// as the nil UUID — a document `validate` rejects with `CIM0013`, produced by the very
-/// convenience method (`save_all_profiles`) a caller reaches for when there is no header to
-/// reuse. The identifier is now derived from the model's content, which keeps the export
-/// deterministic while still telling two different models apart.
+/// IEC 61970-552 requires `md:FullModel rdf:about`; it is derived from the model's content,
+/// so an unchanged model exports identically and two different ones differ.
 #[test]
 fn a_programmatic_export_writes_a_conforming_header() {
     use cim_kit::cgmes3::{attributes as attrs, classes};
@@ -392,7 +389,7 @@ fn a_programmatic_export_writes_a_conforming_header() {
 
     let dir = std::env::temp_dir().join(format!("cim-progheader-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let written = ds.save_all_profiles(&dir, "Model").unwrap();
+    let written = ds.save_all_profiles(&dir, "Model").unwrap().written;
     assert!(!written.is_empty(), "nothing was exported");
 
     for path in &written {
@@ -419,7 +416,7 @@ fn a_programmatic_export_writes_a_conforming_header() {
     // Deterministic: exporting the same model again gives the same identifiers.
     let again = std::env::temp_dir().join(format!("cim-progheader2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&again);
-    let written2 = ds.save_all_profiles(&again, "Model").unwrap();
+    let written2 = ds.save_all_profiles(&again, "Model").unwrap().written;
     for (a, b) in written.iter().zip(&written2) {
         assert_eq!(
             std::fs::read_to_string(a).unwrap(),

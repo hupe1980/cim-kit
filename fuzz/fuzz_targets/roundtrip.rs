@@ -1,12 +1,6 @@
-//! Anything the reader accepts must be writable, re-readable, and *well-formed XML*.
+//! Anything the reader accepts must be writable, re-readable and *well-formed XML*.
 //!
-//! The last of those is the one worth spelling out. Re-reading the writer's output with the
-//! crate's own reader is a weak check by construction: that reader is deliberately
-//! tolerant, so it accepts documents no other parser will — which is exactly how every file
-//! the writer produced once carried `xmlns:md` twice without anything noticing. A fuzzer is
-//! the place that blind spot costs most, because it is the one tool here that manufactures
-//! untidy input on purpose, and a writer defect that only untidy input can reach has
-//! nowhere else to show up.
+//! Well-formedness is checked separately because the crate's own reader is tolerant.
 #![no_main]
 
 use cim_kit::cgmes3::SCHEMA;
@@ -39,13 +33,8 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(back.len(), ds.len(), "round-trip changed the object count");
 });
 
-/// The constraints a CIM consumer's parser applies, checked with them turned on.
-///
-/// Deliberately a second implementation of what `tests/common/mod.rs` does rather than a
-/// shared one: a `cargo-fuzz` target is its own crate and cannot reach a test helper, and
-/// the alternative — exposing the checker from the library — would put a testing concern in
-/// the published API. The duplication is thirty lines and both copies are pinned by the
-/// same property.
+/// The constraints a CIM consumer's parser applies. The same check as in
+/// `tests/common/mod.rs`, which a separate fuzz crate cannot reach.
 fn assert_well_formed(text: &str) {
     use quick_xml::NsReader;
     use quick_xml::events::Event;
@@ -78,16 +67,16 @@ fn assert_well_formed(text: &str) {
 
         // `with_checks(true)` is what reports a duplicate attribute; it is off on the
         // reader's hot path, which is precisely why that defect survived so long.
-        let mut seen: Vec<Vec<u8>> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
         for attr in start.attributes().with_checks(true) {
             let attr = attr.expect("output must have a well-formed attribute list");
-            let key = attr.key.as_ref().to_vec();
+            let key = attr.key.as_ref().to_owned();
             assert!(
                 !seen.contains(&key),
                 "output declares an attribute twice on one element"
             );
-            if let Some(i) = key.iter().position(|&b| b == b':')
-                && !matches!(&key[..i], b"xmlns" | b"xml")
+            if let Some((prefix, _)) = key.split_once(':')
+                && !matches!(prefix, "xmlns" | "xml")
             {
                 assert!(
                     !matches!(

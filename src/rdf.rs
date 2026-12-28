@@ -30,7 +30,8 @@ cim_kit::rdf::write(&ds, out, &RdfOptions::new(Syntax::Turtle))?;
 //! | CIM | RDF |
 //! |---|---|
 //! | object with a UUID identifier | IRI `urn:uuid:<uuid>` (IEC 61970-552 §identification) |
-//! | object with a non-conforming identifier | blank node, or an IRI under [`RdfOptions::base`] |
+//! | object identified by another absolute IRI | that IRI |
+//! | object with any other identifier | blank node, or an IRI under [`RdfOptions::base`] |
 //! | class | `rdf:type <namespace><ClassName>` |
 //! | attribute | predicate `<namespace><Class.attr>` |
 //! | primitive value | literal typed by [`Primitive::xsd_datatype`] |
@@ -62,6 +63,7 @@ const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
 /// Which RDF syntax to write.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub enum Syntax {
     /// One triple per line, no prefixes; every RDF tool reads it.
     #[default]
@@ -87,7 +89,7 @@ pub struct RdfOptions {
     ///
     /// Restricted by [`RdfOptions::profiles`]: only headers of files that serve them.
     pub headers: bool,
-    /// Base IRI for identifiers that are not UUIDs.
+    /// Base IRI for identifiers that are neither UUIDs nor absolute IRIs.
     ///
     /// A non-conforming identifier
     /// ([`Rule::NonConformingMrid`](crate::Rule::NonConformingMrid)) has no `urn:uuid:`
@@ -184,7 +186,7 @@ pub fn has_content(dataset: &Dataset, profiles: ProfileMask) -> bool {
     let schema = dataset.schema();
     dataset
         .iter()
-        .any(|(_, o)| crate::writer::object_has_content_in(schema, o, profiles))
+        .any(|(_, o)| crate::writer::object_in_profiles(schema, o, profiles))
 }
 
 /// One of the three things a triple's object can be.
@@ -332,9 +334,7 @@ impl<W: Write> RdfWriter<'_, W> {
         let keep = |s: &crate::object::Slot| {
             profiles == 0 || self.schema.effective_profiles(s.attr, s.profiles) & profiles != 0
         };
-        // Only objects this profile describes; a bare `rdf:type` would claim more than
-        // the instance file does.
-        if profiles != 0 && !obj.slots().iter().any(keep) {
+        if !crate::writer::object_in_profiles(self.schema, obj, profiles) {
             return Ok(());
         }
 
@@ -400,6 +400,10 @@ impl<W: Write> RdfWriter<'_, W> {
     fn term_for(&self, mrid: &Mrid) -> Term<'static> {
         if mrid.is_uuid() {
             return Term::Iri(mrid.to_urn());
+        }
+        // An absolute IRI is a global name already.
+        if mrid.form_in_xml() == crate::xml::IdentifierForm::Iri {
+            return Term::Iri(mrid.canonical());
         }
         match &self.options.base {
             Some(base) => Term::Iri(format!("{base}{}", mrid.canonical())),

@@ -307,11 +307,8 @@ fn a_non_conforming_identifier_containing_whitespace_survives_the_attribute() {
 // ---------------------------------------------------------------------------
 // Well-formedness
 //
-// The crate's own reader is deliberately tolerant, so re-reading what the writer produced
-// says only that this crate can read it back. Every document must also satisfy the XML and
-// XML Namespaces recommendations, or no other tool in the CGMES ecosystem can open it at
-// all — and for a long time none could: the schema's namespace table already contains the
-// model description namespace, and the header wrote `xmlns:md` a second time.
+// The crate's own reader is tolerant, so re-reading the writer's output is not enough: every
+// document must satisfy the XML and XML Namespaces recommendations.
 // ---------------------------------------------------------------------------
 
 /// Everything the writer can emit, in one document.
@@ -396,7 +393,7 @@ fn a_difference_document_is_well_formed_xml() {
         &ReadOptions::default(),
     )
     .unwrap()
-    .unwrap();
+    .0;
     let mut buf = Vec::new();
     cim_kit::writer::write_difference(SCHEMA, &diff, &mut buf, &WriteOptions::default()).unwrap();
     let text = String::from_utf8(buf).unwrap();
@@ -427,13 +424,8 @@ fn the_rdf_namespace_is_never_declared_under_a_second_prefix() {
     assert!(text.contains(&format!(r#"xmlns:rdf="{rdf_ns}""#)), "{text}");
 }
 
-/// The obvious call has to produce a document another implementation will take.
-///
-/// IEC 61970-552 gives every instance file an `md:FullModel`, and until this was pinned
-/// the writer emitted none unless the caller built one — while `examples/build_model.rs`,
-/// the example CI runs, said in as many words that "a conforming one is derived". The
-/// derivation existed one layer up in [`Dataset::save_profile`], so both statements were
-/// true of *something* and the example shipped headerless output.
+/// The default options produce a conforming instance file: IEC 61970-552 gives every one an
+/// `md:FullModel`, and the writer derives it when the caller supplies none.
 #[test]
 fn a_document_written_with_default_options_carries_a_derived_header() {
     let (ds, _) = kitchen_sink();
@@ -634,13 +626,6 @@ fn validation_finds_dangling_references_and_wrong_targets() {
         1,
         "{report}"
     );
-
-    // Strict link policy turns the same condition into a hard error.
-    let strict = Dataset::new(SCHEMA).with_link_policy(LinkPolicy::Strict);
-    assert_eq!(strict.link_policy(), LinkPolicy::Strict);
-    let mut strict = strict;
-    read_into(&mut strict, src.as_bytes(), None, &ReadOptions::lenient()).unwrap();
-    assert!(strict.check_links().is_err());
 }
 
 #[test]
@@ -736,7 +721,10 @@ fn a_model_round_trips_through_a_zip_archive() {
     let archive = dir.join("model.zip");
 
     let names = ds.save_zip(&archive, "Model").unwrap();
-    assert!(!names.is_empty(), "archive contains no instance files");
+    assert!(
+        !names.written.is_empty(),
+        "archive contains no instance files"
+    );
 
     let mut back = Dataset::new(SCHEMA);
     let report = back.load_file(&archive, &ReadOptions::lenient()).unwrap();
@@ -911,11 +899,11 @@ fn a_difference_can_change_an_objects_class() {
         &ReadOptions::default(),
     )
     .unwrap()
-    .expect("a difference model");
+    .0;
     // The statement group names its class, which is what makes reclassification possible.
     assert!(diff.forward.iter().all(|s| s.class.is_some()));
 
-    let report = ds.apply_difference(&diff);
+    let report = ds.apply_difference(&diff).unwrap();
     assert!(!report.has_errors(), "{report}");
 
     let obj = ds.by_mrid(&subject).unwrap();
@@ -930,11 +918,8 @@ fn a_difference_can_change_an_objects_class() {
         .unwrap();
     assert!(!obj.has(b_per_section), "stale attribute survived");
     assert!(obj.has(SCHEMA.find_attr(NS, "ShuntCompensator.nomU").unwrap()));
-    // Reclassification is reported so it is never silent.
-    assert!(
-        report.iter().any(|d| d.message.contains("reclassifies")),
-        "{report}"
-    );
+    // It retracted the class it replaced, so there is nothing to report.
+    assert!(report.is_empty(), "{report}");
 }
 
 #[test]
@@ -1174,13 +1159,13 @@ fn a_difference_model_round_trips_through_the_writer() {
         &ReadOptions::default(),
     )
     .unwrap()
-    .expect("no difference read");
+    .0;
     assert_eq!(diff.reverse.len(), 1);
     assert_eq!(diff.forward.len(), 2);
     // The statement group that introduces the breaker used `rdf:ID`; the one that renames
     // an existing object used `rdf:about`. Both forms have to survive.
-    assert!(!diff.forward[0].defines_subject);
-    assert!(diff.forward[1].defines_subject);
+    assert!(!diff.forward[0].introduces);
+    assert!(diff.forward[1].introduces);
 
     let mut buf = Vec::new();
     cim_kit::writer::write_difference(SCHEMA, &diff, &mut buf, &WriteOptions::default()).unwrap();
@@ -1199,7 +1184,7 @@ fn a_difference_model_round_trips_through_the_writer() {
         &ReadOptions::default(),
     )
     .unwrap()
-    .expect("re-read produced no difference");
+    .0;
     assert_eq!(again.reverse, diff.reverse);
     assert_eq!(again.forward, diff.forward);
     assert_eq!(again.header.id, diff.header.id);
@@ -1510,7 +1495,7 @@ fn a_property_repeated_without_end_stays_within_the_report_bound() {
     assert_eq!(report.len(), ReadOptions::DEFAULT_MAX_DIAGNOSTICS + 1);
 }
 
-/// The FMS commissioning document: one object described twice, with differing `r`.
+/// One object described twice, with differing `r`.
 const REDESCRIBED: &str = r##"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:cim="http://iec.ch/TC57/CIM100#">
   <cim:ACLineSegment rdf:ID="_11111111-1111-4111-8111-111111111111">
     <cim:ACLineSegment.r>1</cim:ACLineSegment.r>
@@ -1899,11 +1884,8 @@ fn an_object_known_only_through_a_base_class_is_not_a_wrong_reference_target() {
 
 /// A header with no properties is still the file's header.
 ///
-/// `<md:FullModel rdf:about="…"/>` is legal XML and degenerate CGMES, and the reader
-/// registered a header only when it saw the *closing* tag — which a self-closing element
-/// never produces. The document's real header was returned to the caller while the dataset
-/// got a blank one in its place, so every object of that file lost its source slot and
-/// `save_as_loaded` filed them under whichever header came first.
+/// `<md:FullModel rdf:about="…"/>` is self-closing, so no end tag announces it; the file's
+/// objects must still be filed under it.
 #[test]
 fn a_self_closing_header_is_still_registered_with_the_dataset() {
     let src = format!(
@@ -2101,11 +2083,8 @@ fn an_identifier_with_no_valid_serialization_is_reported_rather_than_silently_br
 
 /// A document may name itself after its first object, and it is still one file.
 ///
-/// IEC 61970-552 puts `md:FullModel` first and every published file does, so the reader
-/// claims a header slot as soon as an object needs one — that is what gives a *headerless*
-/// document's objects a file to be exported back into. The slot has to be filled in rather
-/// than duplicated when the header does arrive, or the same file is described twice and its
-/// objects hang off the placeholder.
+/// An object before the header claims a header slot; the header then fills that slot rather
+/// than adding a second.
 #[test]
 fn a_header_that_follows_its_objects_still_describes_the_file() {
     let src = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -2129,14 +2108,10 @@ fn a_header_that_follows_its_objects_still_describes_the_file() {
     assert_eq!(ds.objects_from(0).count(), 1);
 }
 
-/// A compound is an object in miniature, and its fields are checked like one's.
+/// A compound's fields are checked against its class, as an object's are.
 ///
-/// The reader refuses a field the compound's class does not declare, so this arrives only
-/// through `Compound::set` — the same way an object's stray value does, which is why
-/// `class_membership` checks the finished model rather than the paths into it. The
-/// consequence differs though, and is worse: an object's stray value is dropped by the
-/// writer's schema-ordered walk, while a compound's fields are written exactly as held, so
-/// this one leaves in a document that is well-formed XML and not a conforming CGMES file.
+/// The reader refuses an undeclared field, so one arrives only through `Compound::set`. The
+/// writer writes a compound's fields as held, so `validate` has to report it.
 #[test]
 fn a_compound_field_its_class_does_not_declare_is_reported() {
     use cim_kit::object::Compound;
@@ -2187,12 +2162,9 @@ fn a_compound_field_its_class_does_not_declare_is_reported() {
 
 /// An object a file introduces and says nothing else about comes back in that file.
 ///
-/// Real boundary sets are built this way: Equipment Boundary writes
-/// `<cim:ConnectivityNode rdf:ID="_x"/>` to *introduce* the node, and Topology Boundary
-/// supplies the one attribute it has, with `rdf:about`. Deciding what an output file
-/// contains by asking whether the object has a value there — an inference — deletes the
-/// declaration and leaves the other file referring to an object no document defines.
-/// Membership is recorded when the element is read, and the recorded fact wins (D55).
+/// Equipment Boundary writes `<cim:ConnectivityNode rdf:ID="_x"/>`, and Topology Boundary
+/// adds the node's one attribute with `rdf:about`. Dropping the first would leave the second
+/// referring to an object no document defines.
 #[test]
 fn a_file_that_introduces_an_object_without_describing_it_still_writes_it() {
     let eqbd = doc(&format!(
@@ -2257,11 +2229,8 @@ fn a_file_that_introduces_an_object_without_describing_it_still_writes_it() {
 
 /// An `rdf:ID` that is not an XML `NCName` is repaired, and the repair is reported.
 ///
-/// IEC 61970-552 writes an underscore before the UUID precisely because an `NCName` cannot
-/// begin with a digit. A published ENTSO-E boundary file omits it, which makes the document
-/// invalid RDF/XML — and parsing strips that decoration, so the value is right and nothing
-/// downstream can tell the identifier was rewritten on the way out. Repairing is the only
-/// option; repairing in silence is not (D56).
+/// A published ENTSO-E boundary file omits the leading underscore, and an `NCName` cannot
+/// begin with a digit.
 #[test]
 fn an_rdf_id_that_is_not_an_ncname_is_repaired_and_said_so() {
     let src = doc(&format!(
@@ -2299,11 +2268,8 @@ fn an_rdf_id_that_is_not_an_ncname_is_repaired_and_said_so() {
 
 /// A class no profile in the write set mentions is introduced by the file that carries it.
 ///
-/// `rdf:about` asserts that some other file defines the object. When the write set says
-/// nothing about the class at all, that assertion is false and unrepairable: no file in the
-/// set defines it. Real exports reach this by under-declaring their header — an Equipment
-/// file naming only `EquipmentCore` while carrying a class from Equipment Operation — and
-/// the answer is the one IEC 61970-552 gives for a first serialization (D57).
+/// `rdf:about` would claim that another file defines the object, and none does. Real exports
+/// reach this by under-declaring their header.
 #[test]
 fn a_class_the_write_set_does_not_declare_is_introduced_rather_than_referred_to() {
     use cim_kit::writer::{IdStyle, id_style_for};

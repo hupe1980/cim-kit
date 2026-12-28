@@ -2,6 +2,9 @@
 title = "Concepts"
 description = "What a CGMES profile set is, why a model is many files, how mRIDs identify objects, and how cim-kit stores objects sparsely behind generated typed views."
 weight = 20
+
+[extra]
+seo_title = "CGMES profiles, mRIDs and CIM/XML explained"
 +++
 
 If you know CGMES, skip to [how cim-kit represents it](#how-cim-kit-represents-it).

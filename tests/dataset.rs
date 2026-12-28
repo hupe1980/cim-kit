@@ -127,7 +127,7 @@ fn merging_across_vintages_is_refused_rather_than_silently_wrong() {
 #[test]
 fn instance_files_finds_a_model_set_in_a_directory() {
     let root = require_corpus!(common::cgmes3_model("MicroGrid/MicroGid-BaseCase"));
-    let files = cim_kit::instance_files(&root);
+    let files = cim_kit::instance_files(&root).unwrap();
     assert!(files.len() > 4, "found {} files", files.len());
     assert!(files.windows(2).all(|w| w[0] <= w[1]), "not sorted");
     assert!(files.iter().all(|p| p.is_file()));
@@ -137,7 +137,10 @@ fn instance_files_finds_a_model_set_in_a_directory() {
     assert_eq!(ds.headers().len(), files.len());
 
     // A single file is returned as itself, so callers need no special case.
-    assert_eq!(cim_kit::instance_files(&files[0]), vec![files[0].clone()]);
+    assert_eq!(
+        cim_kit::instance_files(&files[0]).unwrap(),
+        vec![files[0].clone()]
+    );
 }
 
 /// A value filed under an attribute the object's class does not have is examined by

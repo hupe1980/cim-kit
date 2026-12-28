@@ -5,10 +5,11 @@
 
 use std::io::Write;
 
-use crate::dataset::Dataset;
+use crate::dataset::{Dataset, ObjectId};
 use crate::error::{Error, Result};
 use crate::header::{
-    DM_NS, DifferenceModel, HeaderValue, MD_NS, ModelHeader, ModelKind, Statement, StatementValue,
+    DM_NS, Description, DifferenceModel, HeaderValue, MD_NS, ModelHeader, ModelKind, Statement,
+    StatementValue,
 };
 use crate::mrid::Mrid;
 use crate::object::Object;
@@ -141,14 +142,27 @@ pub fn write_objects<W: Write, I>(
     options: &WriteOptions,
 ) -> Result<()>
 where
-    I: Iterator<Item = crate::dataset::ObjectId>,
+    I: Iterator<Item = ObjectId>,
 {
+    write_entries(dataset, objects.map(|id| (id, None)), out, options)
+}
+
+/// [`write_objects`], where the form each object is identified in may be known: `true` for
+/// `rdf:ID`, `false` for `rdf:about`.
+pub(crate) fn write_entries<W: Write>(
+    dataset: &Dataset,
+    objects: impl Iterator<Item = (ObjectId, Option<bool>)>,
+    out: W,
+    options: &WriteOptions,
+) -> Result<()> {
     let schema = dataset.schema();
     let mut w = Writer::new(out, schema, options.pretty);
 
     // Deterministic order: sort by mRID so output does not depend on load order.
-    let mut list: Vec<&Object> = objects.filter_map(|id| dataset.get(id)).collect();
-    list.sort_by(|a, b| a.mrid().cmp(b.mrid()));
+    let mut list: Vec<(&Object, Option<bool>)> = objects
+        .filter_map(|(id, form)| Some((dataset.get(id)?, form)))
+        .collect();
+    list.sort_unstable_by(|a, b| a.0.mrid().cmp(b.0.mrid()));
 
     w.start_document(options)?;
     // 552 requires `md:FullModel rdf:about`; a hand-built header without one gets the
@@ -163,8 +177,8 @@ where
         }
         HeaderSource::Derive => w.header(&derive_header(dataset, options.profiles))?,
     }
-    for obj in list {
-        w.object(obj, options)?;
+    for (obj, introduces) in list {
+        w.object(obj, introduces, options)?;
     }
     w.end_document()
 }
@@ -203,8 +217,8 @@ pub fn write_profiles<W: Write>(
 
 /// Write a difference model (IEC 61970-552 `dm:DifferenceModel`).
 ///
-/// The counterpart of [`read_difference`](crate::reader::read_difference). Statements
-/// are grouped by subject; preconditions, then reverse, then forward differences.
+/// The counterpart of [`read_difference`](crate::reader::read_difference): each
+/// description as one element, preconditions, then reverse, then forward differences.
 ///
 /// The difference's own header is used unless `options` supplies one.
 pub fn write_difference<W: Write>(
@@ -222,10 +236,18 @@ pub fn write_difference<W: Write>(
     header.kind = ModelKind::Difference;
 
     let mut w = Writer::new(out, schema, options.pretty);
-    // Predicates may use namespaces outside the schema (vendor extensions); bind them
-    // before the root element.
-    for s in diff.reverse.iter().chain(&diff.forward) {
-        w.bind_statement_namespaces(s);
+    // Names may be outside the schema (vendor extensions); bind their namespaces before
+    // the root element.
+    for d in diff
+        .preconditions
+        .iter()
+        .chain(&diff.reverse)
+        .chain(&diff.forward)
+    {
+        if let Some(q) = &d.class {
+            w.ns.bind(suggest_prefix(&q.ns), &q.ns);
+        }
+        w.bind_statement_namespaces(&d.statements);
     }
     let mut opts = options.clone();
     opts.header = HeaderSource::Given(Box::new(header.clone()));
@@ -256,15 +278,27 @@ pub fn object_has_content_in(schema: &Schema, obj: &Object, profiles: ProfileMas
         .any(|s| slot_belongs_to(schema, s, profiles))
 }
 
-/// Whether an object belongs in a file serving `profiles` — which is not the same question
-/// as whether it has anything to *say* there.
+/// Whether an object belongs in a file serving `profiles`: the rule every export by
+/// profile shares, CIM/XML and RDF alike.
 ///
-/// An object also belongs where a profile *introduces* its class and the reader saw it
-/// there, even with no values: e.g. `<cim:ConnectivityNode rdf:ID="_x"/>` in Equipment
-/// Boundary (D55).
+/// It does where one of its values has its [home](Schema::home_profiles), and where a
+/// profile introduces its class and a file serving it mentioned the object, even with no
+/// values: `<cim:ConnectivityNode rdf:ID="_x"/>` in a boundary set is content. An
+/// object built in memory with no values belongs wherever its class is introduced.
 pub fn object_in_profiles(schema: &Schema, obj: &Object, profiles: ProfileMask) -> bool {
-    object_has_content_in(schema, obj, profiles)
-        || (obj.profiles() & profiles != 0 && schema.class(obj.class()).defined_in & profiles != 0)
+    profiles == 0 || object_profiles(schema, obj) & profiles != 0
+}
+
+/// Every profile whose files `obj` belongs in; see [`object_in_profiles`].
+pub(crate) fn object_profiles(schema: &Schema, obj: &Object) -> ProfileMask {
+    let mentioned = match obj.profiles() {
+        0 if obj.is_empty() => ProfileMask::MAX,
+        by => by,
+    };
+    obj.slots().iter().fold(
+        mentioned & schema.class(obj.class()).defined_in,
+        |acc, s| acc | schema.home_profiles(obj.class(), s.attr, s.profiles),
+    )
 }
 
 /// The prefix bindings of one output document.
@@ -357,13 +391,14 @@ impl<W: Write> Writer<W> {
         }
     }
 
-    /// Register the namespaces a difference statement mentions.
-    fn bind_statement_namespaces(&mut self, s: &Statement) {
-        if let Some(q) = &s.class {
-            self.ns.bind(suggest_prefix(&q.ns), &q.ns);
+    /// Register the namespaces difference statements mention.
+    fn bind_statement_namespaces(&mut self, statements: &[Statement]) {
+        for s in statements {
+            self.ns.bind(suggest_prefix(&s.ns), &s.ns);
+            if let StatementValue::Compound(fields) = &s.value {
+                self.bind_statement_namespaces(fields);
+            }
         }
-        self.ns
-            .bind(suggest_prefix(&s.predicate_ns), &s.predicate_ns);
     }
 
     /// The prefix under which the model-description vocabulary is written here.
@@ -486,79 +521,73 @@ impl<W: Write> Writer<W> {
 
     /// Write one `dm:preconditions` / `dm:reverseDifferences` / `dm:forwardDifferences`
     /// statement set.
-    ///
-    /// Statements about one subject share an element; a group that named a class keeps it,
-    /// since that is how a difference reclassifies an object.
-    fn statements(&mut self, local: &str, statements: &[Statement]) -> Result<()> {
-        if statements.is_empty() {
+    fn statements(&mut self, local: &str, set: &[Description]) -> Result<()> {
+        if set.is_empty() {
             return Ok(());
         }
         let dm = self.dm();
         self.indent(2)?;
         writeln!(self.out, "<{dm}:{local} rdf:parseType=\"Statements\">").map_err(Error::Io)?;
-
-        let mut i = 0;
-        while i < statements.len() {
-            let subject = &statements[i].subject;
-            let class = &statements[i].class;
-            let defines = statements[i].defines_subject;
-            let mut j = i;
-            while j < statements.len()
-                && statements[j].subject == *subject
-                && statements[j].class == *class
-            {
-                j += 1;
-            }
-
-            // Bound before the root, so a vendor predicate keeps its own namespace.
-            let (prefix, name) = match class {
-                Some(q) => (
-                    self.ns.prefix_of_iri(&q.ns).unwrap_or("ns").to_owned(),
-                    q.local.clone(),
-                ),
-                None => ("rdf".to_owned(), "Description".to_owned()),
+        for d in set {
+            let name = match &d.class {
+                Some(q) => self.qualified(&q.ns, &q.local),
+                None => "rdf:Description".to_owned(),
             };
             self.indent(3)?;
             // As for objects: an absolute-IRI identifier has no `rdf:ID` form.
-            if defines && subject.form_in_xml() != crate::xml::IdentifierForm::Iri {
-                write!(self.out, "<{prefix}:{name} rdf:ID=\"").map_err(Error::Io)?;
-                self.escape_attr(&subject.to_rdf_id())?;
+            if d.introduces && d.subject.form_in_xml() != crate::xml::IdentifierForm::Iri {
+                write!(self.out, "<{name} rdf:ID=\"").map_err(Error::Io)?;
+                self.escape_attr(&d.subject.to_rdf_id())?;
             } else {
-                write!(self.out, "<{prefix}:{name} rdf:about=\"").map_err(Error::Io)?;
-                self.escape_attr(&subject.to_rdf_reference())?;
+                write!(self.out, "<{name} rdf:about=\"").map_err(Error::Io)?;
+                self.escape_attr(&d.subject.to_rdf_reference())?;
+            }
+            if d.statements.is_empty() {
+                self.out.write_all(b"\"/>\n")?;
+                continue;
             }
             self.out.write_all(b"\">\n")?;
+            self.properties(&d.statements, 4)?;
+            self.indent(3)?;
+            writeln!(self.out, "</{name}>").map_err(Error::Io)?;
+        }
+        self.indent(2)?;
+        writeln!(self.out, "</{dm}:{local}>").map_err(Error::Io)
+    }
 
-            for s in &statements[i..j] {
-                let p = self
-                    .ns
-                    .prefix_of_iri(&s.predicate_ns)
-                    .unwrap_or("ns")
-                    .to_owned();
-                let predicate = &s.predicate;
-                self.indent(4)?;
-                match &s.value {
-                    StatementValue::Resource(iri) => {
-                        write!(self.out, "<{p}:{predicate} rdf:resource=\"").map_err(Error::Io)?;
-                        self.escape_attr(iri)?;
-                        self.out.write_all(b"\"/>\n")?;
-                    }
-                    StatementValue::Literal(text) => {
-                        write!(self.out, "<{p}:{predicate}>").map_err(Error::Io)?;
-                        self.escape_text(text)?;
-                        writeln!(self.out, "</{p}:{predicate}>").map_err(Error::Io)?;
-                    }
+    fn properties(&mut self, statements: &[Statement], depth: usize) -> Result<()> {
+        for s in statements {
+            let name = self.qualified(&s.ns, &s.name);
+            self.indent(depth)?;
+            match &s.value {
+                StatementValue::Resource(iri) => {
+                    write!(self.out, "<{name} rdf:resource=\"").map_err(Error::Io)?;
+                    self.escape_attr(iri)?;
+                    self.out.write_all(b"\"/>\n")?;
+                }
+                StatementValue::Literal(text) => {
+                    write!(self.out, "<{name}>").map_err(Error::Io)?;
+                    self.escape_text(text)?;
+                    writeln!(self.out, "</{name}>").map_err(Error::Io)?;
+                }
+                StatementValue::Compound(fields) if fields.is_empty() => {
+                    writeln!(self.out, "<{name} rdf:parseType=\"Resource\"/>")
+                        .map_err(Error::Io)?;
+                }
+                StatementValue::Compound(fields) => {
+                    writeln!(self.out, "<{name} rdf:parseType=\"Resource\">").map_err(Error::Io)?;
+                    self.properties(fields, depth + 1)?;
+                    self.indent(depth)?;
+                    writeln!(self.out, "</{name}>").map_err(Error::Io)?;
                 }
             }
-
-            self.indent(3)?;
-            writeln!(self.out, "</{prefix}:{name}>").map_err(Error::Io)?;
-            i = j;
         }
-
-        self.indent(2)?;
-        writeln!(self.out, "</{dm}:{local}>").map_err(Error::Io)?;
         Ok(())
+    }
+
+    /// `prefix:local`, for a namespace bound before the root was written.
+    fn qualified(&self, ns: &str, local: &str) -> String {
+        format!("{}:{local}", self.ns.prefix_of_iri(ns).unwrap_or("ns"))
     }
 
     fn header_text(&mut self, value: Option<&str>, local: &str) -> Result<()> {
@@ -592,7 +621,12 @@ impl<W: Write> Writer<W> {
     ///
     /// Fields are destructured so prefixes can be borrowed while the sink is mutable,
     /// avoiding an allocation per attribute.
-    fn object(&mut self, obj: &Object, options: &WriteOptions) -> Result<()> {
+    fn object(
+        &mut self,
+        obj: &Object,
+        introduces: Option<bool>,
+        options: &WriteOptions,
+    ) -> Result<()> {
         let Writer {
             out,
             schema,
@@ -610,7 +644,11 @@ impl<W: Write> Writer<W> {
         // An absolute-IRI identifier has no `rdf:ID` (`NCName`) form: use `rdf:about`.
         let mrid = obj.mrid();
         match (
-            resolve_id_style(options, class),
+            match (options.id_style, introduces) {
+                (IdStyle::Auto, Some(true)) => IdStyle::RdfId,
+                (IdStyle::Auto, Some(false)) => IdStyle::RdfAbout,
+                _ => resolve_id_style(options, class),
+            },
             mrid.form_in_xml() == crate::xml::IdentifierForm::Iri,
         ) {
             (_, true) | (IdStyle::RdfAbout, false) => {
@@ -829,19 +867,19 @@ fn suggest_prefix(iri: &str) -> &str {
 
 /// The class an object is written as in a file serving `profiles`.
 ///
-/// The most specific class (the object's own or an ancestor) that the profiles declare and
-/// whose mandatory attributes the model supplies.
-/// An SSH file thus writes `<cim:Equipment rdf:about="…">` for an
-/// `ACLineSegment` (SSH does not declare `ACLineSegment`); the most specific class would
-/// fail the profile's SHACL shapes. Falls back to the object's own class.
+/// Its own, where the profiles introduce it. Otherwise the most specific class (its own or an
+/// ancestor) that they declare and whose mandatory attributes the model supplies: an SSH file thus
+/// writes `<cim:Equipment rdf:about="…">` for an `ACLineSegment`, which SSH does not
+/// declare and whose shapes it would fail. Falls back to the object's own class.
 pub fn element_class(
     schema: &Schema,
     obj: &Object,
     class: ClassId,
     profiles: ProfileMask,
 ) -> ClassId {
-    // Writing everything into one document imposes no profile, so the real class stands.
-    if profiles == 0 {
+    // Writing everything into one document imposes no profile, so the real class stands; in
+    // the file that introduces the object, a base class would lose its type.
+    if profiles == 0 || schema.class(class).defined_in & profiles != 0 {
         return class;
     }
     let declared = |c: ClassId| {
@@ -937,7 +975,7 @@ fn resolve_id_style(options: &WriteOptions, class: &ClassDef) -> IdStyle {
                 IdStyle::RdfId
             } else if class.profiles & options.profiles == 0 {
                 // No profile this file serves mentions the class (an under-declaring
-                // header), so this file must introduce it (D57).
+                // header), so this file must introduce it.
                 IdStyle::RdfId
             } else {
                 IdStyle::RdfAbout

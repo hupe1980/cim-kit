@@ -29,7 +29,7 @@
     <text x="88" y="530" fill="#ff9a62" font-size="40" font-weight="700">523,842</text>
     <text x="88" y="562" fill="#79818f" font-size="21">objects read, zero errors</text>
 
-    <text x="428" y="530" fill="#ff9a62" font-size="40" font-weight="700">343 MiB/s</text>
+    <text x="428" y="530" fill="#ff9a62" font-size="40" font-weight="700">249 MiB/s</text>
     <text x="428" y="562" fill="#79818f" font-size="21">streaming read</text>
 
     <text x="768" y="530" fill="#ff9a62" font-size="40" font-weight="700">CGMES 3.0 + 2.4.15</text>

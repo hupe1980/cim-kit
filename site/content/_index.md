@@ -1,13 +1,38 @@
 +++
 title = "cim-kit — IEC CIM / CGMES grid models in Rust"
-description = "Read, navigate, validate and write IEC CIM / CGMES power-system models in Rust. CGMES 3.0 and 2.4.15, streaming CIM/XML, profile-aware validation, and RDF export with the datatypes CIM/XML omits."
+description = "Open-source Rust library and command line for IEC CIM / CGMES 3.0 and 2.4.15: read, validate, diff and write CIM/XML, and export typed RDF."
 template = "index.html"
+
+# Shown on the page and emitted as FAQPage structured data.
+[[extra.faq]]
+q = "What is cim-kit?"
+a = "An open-source Rust library and command line for IEC CIM power-system models. It reads, validates, edits and writes CGMES model sets in CIM/XML, exports typed RDF, and computes and applies difference models. The licence is MIT or Apache-2.0."
+
+[[extra.faq]]
+q = "Which CGMES versions does it support?"
+a = "CGMES 3.0 (IEC TS 61970-600-1/-2:2021, namespace CIM100) and CGMES 2.4.15 (CIM16). The version is detected from the file's namespaces."
+
+[[extra.faq]]
+q = "How do I validate a CGMES model?"
+a = "`cim validate model/` checks cardinality, datatypes, references and profile membership, and exits 1 on any error. For ENTSO-E's SHACL rules, export with `cim rdf` and run a SHACL engine such as pySHACL."
+
+[[extra.faq]]
+q = "How do I convert CGMES to RDF?"
+a = "`cim rdf model/ --out graphs/` writes one Turtle graph per profile, or N-Triples with `--ntriples`. Every literal carries the datatype its profile assigns."
+
+[[extra.faq]]
+q = "How do I compare two CGMES models?"
+a = "`cim diff before/ after/` writes the change set as an IEC 61970-552 `dm:DifferenceModel`. `cim apply` applies one to its base."
+
+[[extra.faq]]
+q = "Does it run power flow?"
+a = "No. cim-kit reads, checks and writes models. For calculations, hand its CIM/XML to a tool that imports CGMES, such as PowSyBl."
 +++
 
 <section class="band">
 <div class="wrap">
 
-```rust
+```rust,no_run
 use cim_kit::prelude::*;
 use cim_kit::cgmes3::{SCHEMA, views::ACLineSegment};
 
@@ -71,7 +96,7 @@ given twice for one object is reported with both positions.</p>
 <div class="card">
 <h3>Provenance decides the export</h3>
 <p>Each value and each object records the file it came from, so a re-export reproduces the
-original file set — boundary nodes included.</p>
+original file set — boundary nodes included — and says what no file could take.</p>
 </div>
 <div class="card">
 <h3>The element class is derived</h3>
@@ -90,7 +115,7 @@ a difference never reports a reformatting as a change.</p>
 </div>
 </div>
 
-The full conformance record is [here](@/docs/conformance.md).
+See the [conformance record](@/docs/conformance.md).
 
 </div>
 </section>
@@ -121,6 +146,28 @@ Every profile with data in every CGMES 3.0 conformity model passes ENTSO-E's sha
 </section>
 
 <section class="band">
+<div class="wrap">
+
+## Status
+
+Pre-1.0 and published on crates.io: a minor version may break the API, and the changelog
+names every break.
+
+| Proven, over the published ENTSO-E models | Not proven |
+|---|---|
+| Both conformity corpora read, and written back file for file and value for value | Use in production by a system operator |
+| A change set turns any of those models into an edited copy, deletions and class changes included; every published one applies to its base | Exchange with vendor systems, other than through those files |
+| PowSyBl builds the same network from a re-export; ENTSO-E's CGMES 3.0 SHACL shapes pass | Compounds, Dynamics and Geographical Location at scale; the CGMES 2.4.15 shapes, which no conforming engine accepts |
+
+There has been no external security audit; the [security policy][security] says what is
+defended against and how to report a vulnerability.
+
+[security]: https://github.com/hupe1980/cim-kit/blob/main/SECURITY.md
+
+</div>
+</section>
+
+<section class="band soft">
 <div class="wrap">
 
 ## Install

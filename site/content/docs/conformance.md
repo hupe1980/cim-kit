@@ -2,6 +2,9 @@
 title = "Conformance"
 description = "Which IEC standards cim-kit implements, which CGMES profiles it supports, and what is verified against the published ENTSO-E conformity models on every build."
 weight = 80
+
+[extra]
+seo_title = "CGMES conformance: standards, profiles and test results"
 +++
 
 ## Standards
@@ -39,8 +42,8 @@ Corpus-backed tests skip cleanly when the corpus is absent, so a fresh clone is 
 | Value census | 951,340 values: every self-consistent CGMES 3.0 model set plus one CGMES 2.4.15 archive | Value text for text (`2.62637E-05` is not rewritten as `0.0000262637`) |
 | Model round-trip | Every conformity model, by profile and as its original file set | No value lost |
 | Well-formedness | Every written document | Namespaces resolved, no duplicate attribute, XML 1.0 `Char` production |
-| Difference models | Both vintages | Read, applied and written back, class replacement included |
-| Computed differences | A change set derived from two model states | Applying it reproduces the target |
+| Published change sets | All 51 distinct ones, of both vintages | Read, written back statement for statement, and applied to the base they name; no deleted object remains |
+| Computed change sets | 116 model sets and archives, about one object in ten added, deleted, reclassified, emptied or edited | Written, read back and applied to the base, the content is the target's — as one change set and as one per file |
 | Assembly | Datasets built separately, then merged | Same `content_id` as loading the files in sequence |
 | Vintage detection | Both corpora, vintage taken from the documents | Correct pairing raises no `CIM0021`; a mismatch is reported at the root element |
 

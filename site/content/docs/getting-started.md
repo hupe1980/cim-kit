@@ -2,6 +2,9 @@
 title = "Getting started"
 description = "Install cim-kit, load a CGMES model set, navigate it with typed views and check it against the profile."
 weight = 10
+
+[extra]
+seo_title = "Read a CGMES model in Rust: getting started"
 +++
 
 ## Install
@@ -63,12 +66,16 @@ fn main() -> cim_kit::Result<()> {
 
     // … or parse them separately and merge by mRID; the result is the same model.
     let mut model = Dataset::new(SCHEMA);
-    for part in cim_kit::instance_files("MicroGrid-BE") {
+    for part in cim_kit::instance_files("MicroGrid-BE")? {
         model.merge(Dataset::load(SCHEMA, [part])?)?;
     }
     Ok(())
 }
 ```
+
+`load`, `load_dir` and `open` return the whole set or an error naming the file that could
+not be read. To read what can be read and get a list of the rest, use
+[`load_files`](@/docs/reading-and-writing.md#unreadable-files).
 
 ## Navigate it
 

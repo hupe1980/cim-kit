@@ -2,6 +2,9 @@
 title = "Command line"
 description = "The cim command: inspect, validate, export, convert to RDF and diff CGMES model sets from a shell. Full option reference and exit codes."
 weight = 70
+
+[extra]
+seo_title = "cim: CGMES command line to validate, diff and convert"
 +++
 
 `cim` is a thin shell over the public API: seven subcommands over a model set given as
@@ -42,8 +45,9 @@ loaded into **one** model.
 | `--strict` | Fail on anything the schema does not define |
 | `--single-description` | Report an object described more than once in one file (`CIM0005`) |
 | `--max-input SIZE` | Stop reading after `SIZE` bytes, archives counted decompressed (default `8GiB`; `512MB`, `16GiB`, `unlimited`) |
-| `--limit N` | How many findings to list (default 20; `0` for all) |
-| `-q`, `--quiet` | Less chatter |
+| `--limit N` | How many findings to list (default 20, all with `--json`; `0` for all) |
+| `--json` | `info` and `validate` print one JSON document |
+| `-q`, `--quiet` | Leave out the lists of files and profiles |
 | `-h`, `--help` | Usage |
 | `-V`, `--version` | Which release this binary is |
 
@@ -53,7 +57,7 @@ loaded into **one** model.
 |---|---|
 | `0` | Clean |
 | `1` | The model has errors |
-| `2` | The command was wrong, or could not do its job — including an input over `--max-input` |
+| `2` | The command was wrong or could not be carried out: an input that does not exist or is over `--max-input`, a file `diff` or `apply` cannot read whole, a change set for another model. Nothing was written |
 
 An input over the budget writes nothing and says what to try:
 
@@ -66,6 +70,26 @@ cim: input exceeds the 8GiB input budget (8GiB read while reading EQ.xml); rerun
 ```bash
 cim validate model/ --rule CIM0007 || exit 1
 ```
+
+## Findings a program can read
+
+`cim validate --json` and `cim info --json` write one JSON document to stdout; the exit
+status is the same as without.
+
+```bash
+cim validate model/ --json | jq -r '.findings[] | [.rule, .object, .source, .position] | @tsv'
+```
+
+```json
+{"vintage":"cgmes3","objects":602,"errors":0,"warnings":52,"notes":0,
+ "findings":[{"severity":"warning","rule":"CIM0006","message":"…","class":"Terminal",
+   "object":"57ae9251-c022-4c67-a8eb-611ad54c963c","attribute":"Terminal.TopologicalNode",
+   "source":null,"position":null,"related_position":null}]}
+```
+
+`errors`, `warnings` and `notes` count every finding, whatever `--limit` lists. `info` adds
+`files`, `classes`, `profiles` and `content_id`, the identifier of what the model contains:
+two model sets with the same one hold the same data.
 
 ## Examples
 

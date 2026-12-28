@@ -73,13 +73,9 @@ impl ProfileId {
     ///
     /// # Panics
     ///
-    /// If the profile index is at or beyond [`ProfileId::MAX_PROFILES`]. The alternative is
-    /// worse and is what a bare shift gives: Rust masks an over-wide shift in release
-    /// builds, so profile 64 would silently *alias* profile 0 — every filtering decision in
-    /// the writer, the differ and the RDF export would then quietly attribute one profile's
-    /// data to another. A schema this large is a generator defect rather than a caller's
-    /// mistake, and `schemas_fit_the_profile_mask` in `tests/schema.rs` makes it a test
-    /// failure before it can ever be a panic.
+    /// If the profile index is at or beyond [`ProfileId::MAX_PROFILES`]. Rust masks an
+    /// over-wide shift in release builds, so profile 64 would otherwise alias profile 0.
+    /// `tests/schema.rs` checks that every vintage fits.
     #[inline]
     pub const fn mask(self) -> ProfileMask {
         assert!(
@@ -109,15 +105,11 @@ pub enum Primitive {
 impl Primitive {
     /// The XML Schema datatype IRI this primitive's values carry in RDF.
     ///
-    /// CIM/XML exchanges no datatype information — every value is element text — so this
-    /// mapping is the only thing that can supply one, and it has to agree with the shapes
-    /// a consumer will validate against. It is taken from ENTSO-E's own published SHACL:
-    /// of the 3,137 `sh:datatype` constraints in the CGMES 3.0 shapes, 2,871 name
-    /// `xsd:float`, which is why CIM `Float` maps to `xsd:float` and not to the
-    /// `xsd:double` a 64-bit representation would suggest.
+    /// Taken from ENTSO-E's published SHACL shapes, which type CIM `Float` as `xsd:float`,
+    /// not `xsd:double`.
     ///
-    /// [`Primitive::String`] returns the empty string: RDF 1.1 gives a literal with no
-    /// datatype the type `xsd:string` already, so writing one would be redundant.
+    /// [`Primitive::String`] returns the empty string: RDF 1.1 gives a literal without a
+    /// datatype the type `xsd:string`.
     pub const fn xsd_datatype(self) -> &'static str {
         match self {
             Primitive::String => "",
@@ -258,22 +250,15 @@ pub struct ClassDef {
     pub profiles: ProfileMask,
     /// Profiles whose vocabulary *defines* this class rather than only referring to it.
     ///
-    /// IEC 61970-552 distinguishes the file that introduces an object (`rdf:ID`) from a
-    /// file that adds to an object defined elsewhere (`rdf:about`), and the RDFS records
-    /// which is which by marking the latter with `cims:stereotype Description`. Steady
-    /// State Hypothesis marks every class it touches; State Variables marks only
-    /// `CsConverter` and `VsConverter`, which is why published SV files identify
-    /// `SvPowerFlow` with `rdf:ID`. [`IdStyle::Auto`](crate::writer::IdStyle::Auto) reads
-    /// this field.
+    /// The RDFS marks a class a profile only refers to with `cims:stereotype Description`.
+    /// This decides `rdf:ID` (introduces the object) versus `rdf:about` (adds to it); see
+    /// [`IdStyle::Auto`](crate::writer::IdStyle::Auto).
     pub defined_in: ProfileMask,
     /// Profiles that declare this class `concrete`, i.e. may hold instances of it.
     ///
-    /// Narrower than [`ClassDef::defined_in`], and deliberately so. `defined_in` answers
-    /// "did this file introduce the object", which decides `rdf:ID` versus `rdf:about` and
-    /// must tolerate published files that instantiate a class their own profile declares
-    /// abstract. `concrete_in` answers "may this profile hold such an instance at all",
-    /// which is what tells validation whether the file that would carry an object's
-    /// mandatory attributes is loaded.
+    /// Narrower than [`ClassDef::defined_in`], which also counts a profile whose published
+    /// files instantiate a class it declares abstract. Validation uses this one to tell
+    /// whether the file carrying an object's mandatory attributes is loaded.
     pub concrete_in: ProfileMask,
     pub deprecated: bool,
     /// Whether this class is a compound value type without identity.
@@ -451,12 +436,9 @@ impl Schema {
 
     /// Look up a class by local name in whichever namespace declares it.
     ///
-    /// For tooling that must work across vintages without knowing their namespaces:
-    /// `Substation` lives in `CIM100` in CGMES 3.0 and in `cim16` in CGMES 2.4.15, and a
-    /// program that only wants to count substations should not have to spell either. Where
-    /// two namespaces declare the same local name — an extension shadowing a core class —
-    /// the first in namespace order wins, so [`Schema::find_class`] is the call to reach
-    /// for when the distinction matters.
+    /// For tooling that works across vintages: `Substation` is in `CIM100` in CGMES 3.0 and
+    /// in `cim16` in 2.4.15. Where two namespaces declare the name, the first in namespace
+    /// order wins; [`Schema::find_class`] is exact.
     pub fn class_by_name(&self, local: &str) -> Option<ClassId> {
         self.class_index
             .iter()
@@ -506,32 +488,44 @@ impl Schema {
             .find(|&a| self.attr(a).label == label)
     }
 
-    /// The profiles a stored value belongs in — the single rule the writer and the
-    /// per-profile coverage report share, so the report cannot drift from the export.
+    /// The profiles a stored value belongs in: the rule the writer and the per-profile
+    /// coverage report share.
     ///
-    /// `provenance` is the profile mask recorded on the value when it was read (zero for
-    /// values set programmatically). It is *intersected* with the profiles that actually
-    /// declare the attribute, because one instance file routinely declares several
-    /// profiles: a CGMES 3.0 Equipment file commonly declares both `CoreEquipment` and
-    /// `ShortCircuit`, and without the intersection every value in it would be written to
-    /// both exports, duplicating the whole file.
+    /// `provenance` is the profile mask recorded when the value was read, zero for a value set
+    /// programmatically. It is intersected with the profiles that declare the attribute, since
+    /// one file often serves several (`CoreEquipment` and `ShortCircuit`).
     ///
-    /// The intersection can be empty, because published files do set attributes their own
-    /// header does not declare — a CGMES 2.4.15 boundary file writes
-    /// `Terminal.ConnectivityNode`, which only the Equipment profile declares. When that
-    /// happens the value goes back where it came from: the data is evidence, the
-    /// vocabulary is a claim about it, and re-filing the value under a profile its source
-    /// does not serve would drop it from every export. [`validate`](mod@crate::validate)
-    /// reports the discrepancy as [`Rule::AttributeNotInProfile`](crate::Rule).
-    ///
-    /// Only a value with no provenance at all — one set programmatically — falls back to
-    /// the attribute's declaration, which is then the sole available answer.
+    /// Where the intersection is empty — a CGMES 2.4.15 boundary file writes
+    /// `Terminal.ConnectivityNode`, which only Equipment declares — the value goes back where
+    /// it came from, and [`validate`](mod@crate::validate) reports
+    /// [`Rule::AttributeNotInProfile`](crate::Rule). A value without provenance goes where the
+    /// attribute is declared.
     pub fn effective_profiles(&self, attr: AttrId, provenance: ProfileMask) -> ProfileMask {
         let declared = self.attr(attr).used_in;
         match provenance & declared {
             0 if provenance != 0 => provenance,
             0 => declared,
             narrowed => narrowed,
+        }
+    }
+
+    /// The profiles whose files a value *makes* an object of `class` appear in.
+    ///
+    /// [`Schema::effective_profiles`] answers which files may carry a value;
+    /// `IdentifiedObject.name` is declared nearly everywhere, so for a value set in
+    /// memory that is nearly every file. Its home is the profiles that both declare it and
+    /// introduce the class, else — `Equipment.inService`, which only Steady State
+    /// Hypothesis declares — every profile that declares it.
+    pub fn home_profiles(
+        &self,
+        class: ClassId,
+        attr: AttrId,
+        provenance: ProfileMask,
+    ) -> ProfileMask {
+        let effective = self.effective_profiles(attr, provenance);
+        match effective & self.class(class).defined_in {
+            introduced if provenance == 0 && introduced != 0 => introduced,
+            _ => effective,
         }
     }
 
@@ -545,15 +539,12 @@ impl Schema {
         provenance == 0 || self.attr(attr).used_in & provenance != 0
     }
 
-    /// How strongly a document declaring `namespaces` looks like this vintage.
+    /// How strongly a document declaring `namespaces` looks like this vintage: the number of
+    /// this vintage's classes in those namespaces.
     ///
-    /// The number of this vintage's classes that live in namespaces the document declares.
-    ///
-    /// Weighted by class count rather than by namespace, because every namespace a schema
-    /// knows holds at least one class — the 61970-552 header vocabulary puts classes in
-    /// `md`, `dm` and even `rdf` — so presence alone discriminates nothing. Bulk does:
-    /// `CIM100#` holds 436 classes against `rdf`'s one, so a CGMES 2.4.15 document scores
-    /// 400 for 2.4.15 and 3 for 3.0.
+    /// Weighted by class count because presence alone does not discriminate: every vintage has
+    /// classes in `md`, `dm` and `rdf`. A CGMES 2.4.15 document scores 400 for 2.4.15 and 3
+    /// for 3.0.
     pub fn match_score<'a>(&self, namespaces: impl IntoIterator<Item = &'a str>) -> usize {
         let declared: Vec<&str> = namespaces.into_iter().collect();
         let wanted: Vec<NsId> = self
@@ -569,18 +560,12 @@ impl Schema {
             .count()
     }
 
-    /// The compiled-in vintage a document declaring `namespaces` belongs to.
+    /// The compiled-in vintage a document declaring `namespaces` belongs to, or `None` when
+    /// nothing in it points at one.
     ///
-    /// CIM/XML names its vocabulary in the document — `xmlns:cim="…/CIM100#"` for CGMES 3.0,
-    /// `"…/CIM-schema-cim16#"` for 2.4.15 — so the caller never has to guess, and guessing
-    /// wrong is expensive: reading a 2.4.15 file against the CGMES 3.0 tables resolves no
-    /// class at all and yields an empty model with one "unknown class" warning per element.
-    ///
-    /// Returns `None` when nothing in the document points at any compiled-in vintage, which
-    /// is the honest answer for a build without the matching feature.
-    ///
-    /// See [`reader::sniff`](crate::reader::sniff), which answers this from a document's
-    /// root element without parsing the rest.
+    /// The vocabulary names the vintage: `xmlns:cim="…/CIM100#"` is CGMES 3.0,
+    /// `"…/CIM-schema-cim16#"` is 2.4.15. [`reader::sniff`](crate::reader::sniff) answers this
+    /// from a document's root element.
     pub fn detect<'a>(namespaces: impl IntoIterator<Item = &'a str>) -> Option<&'static Schema> {
         let declared: Vec<&str> = namespaces.into_iter().collect();
         crate::VINTAGES

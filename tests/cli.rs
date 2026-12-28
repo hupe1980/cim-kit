@@ -1,11 +1,7 @@
 //! The command line, run as a command line.
 //!
-//! `cim` is a shell over the public API, so most of what it does is covered by the library's
-//! own tests. What is not is the part that *is* the tool rather than the library: which
-//! stream each thing it writes goes to, and what it leaves on disk.
-//!
-//! `cim diff a b > change.xml` means the document is stdout, so anything else the command
-//! has to say must go elsewhere or the file stops being a document.
+//! The library's own tests cover what `cim` computes. These cover what is the tool's own:
+//! which stream each output goes to, the exit status, and what is left on disk.
 
 #![cfg(all(feature = "cli", feature = "cgmes3"))]
 
@@ -31,9 +27,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 
 /// A one-object Geographical Location file whose address is a compound.
 ///
-/// A compound is the one difference IEC 61970-552's statement syntax cannot carry, so
-/// changing one is the shortest way to make `cim diff` have something to report. The
-/// published conformity corpus contains no compound at all, which is why this is written
+/// The published conformity corpus contains no compound at all, which is why this is written
 /// here rather than found there.
 fn location_file(dir: &Path, postal_code: &str) {
     location_file_as(dir, postal_code, "11111111-1111-4111-8111-111111111111");
@@ -81,15 +75,15 @@ fn a_change_set_written_to_stdout_is_a_document_and_nothing_else() {
     let document = String::from_utf8(out.stdout).unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
 
-    // The report exists — otherwise this test proves nothing — and it is on stderr.
-    assert!(
-        stderr.contains("CIM0015") && stderr.contains("compound"),
-        "the compound change was not reported at all:\nstderr: {stderr}"
-    );
-    assert!(
-        !document.contains("CIM0015"),
-        "the diagnostics report was written into the document:\n{document}"
-    );
+    // The summary exists — otherwise this test proves nothing — and it is on stderr.
+    assert!(stderr.contains("1 changed"), "{stderr}");
+    assert!(!document.contains("1 changed"), "{document}");
+    // A compound changes as a whole, and the document says both sides.
+    for code in ["1000", "2000"] {
+        assert!(document.contains(&format!(
+            "<cim:StreetAddress.postalCode>{code}</cim:StreetAddress.postalCode>"
+        )));
+    }
 
     // And the document is a document, judged by the checker the corpus sweep uses rather
     // than by this crate's own tolerant reader.
@@ -117,8 +111,7 @@ fn a_change_set_written_to_a_file_leaves_stdout_for_the_report() {
         .unwrap();
     assert!(out.status.success(), "cim diff --out failed: {out:?}");
 
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(stdout.contains("CIM0015"), "{stdout}");
+    assert!(!out.stdout.is_empty(), "{out:?}");
     common::assert_well_formed("change_DIFF.xml", &std::fs::read_to_string(&path).unwrap());
 
     let _ = std::fs::remove_dir_all(&root);
@@ -538,10 +531,10 @@ fn a_change_set_applied_to_the_wrong_model_is_refused() {
         .arg(&dest)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains("CIM0014") && stderr.contains("aaaaaaaa"),
+        stderr.contains("not applied") && stderr.contains("aaaaaaaa"),
         "{stderr}"
     );
     assert_eq!(
@@ -629,4 +622,73 @@ fn single_description_reports_an_object_described_twice() {
         flagged.contains("error[CIM0005] EQ.xml@") && flagged.contains("described again"),
         "{flagged}"
     );
+}
+
+/// A file cut short would read as "everything after the cut was deleted".
+#[test]
+fn diff_and_apply_refuse_an_input_they_cannot_read_whole() {
+    let root = scratch("partial");
+    location_file(&root.join("base"), "1000");
+    location_file(&root.join("cut"), "1000");
+    let file = root.join("cut/GL.xml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, &text[..text.len() - 20]).unwrap();
+    let written = root.join("change.xml");
+    let run = |args: &[&str]| {
+        let out = cim().current_dir(&root).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("GL.xml"), "{args:?}: {stderr}");
+        assert!(!written.exists() && !root.join("out").exists(), "{args:?}");
+    };
+    run(&["diff", "base", "cut", "--out", "change.xml"]);
+    run(&["diff", "cut", "base", "--out", "change.xml"]);
+    run(&["diff", "base", "cut"]);
+    run(&["apply", "cut", "--change", "cut/GL.xml", "--out", "out"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_input_that_is_not_there_is_an_error_that_names_it() {
+    let root = scratch("missing");
+    location_file(&root.join("base"), "1000");
+    for args in [
+        ["validate", "base", "typo"],
+        ["info", "typo", "base"],
+        ["diff", "base", "typo"],
+    ] {
+        let out = cim().current_dir(&root).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("typo"), "{args:?}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `--json` is one document on standard output, whatever the names in it, and the exit
+/// status is what it is without.
+#[test]
+fn json_output_is_one_document() {
+    let root = scratch("json");
+    location_file(&root, "1000");
+    let awkward = root.join("quote\" and \\ tab\t.xml");
+    std::fs::rename(root.join("GL.xml"), &awkward).unwrap();
+    let text = std::fs::read_to_string(&awkward).unwrap();
+    let broken = text.replace("StreetAddress.postalCode", "StreetAddress.noSuchField");
+    std::fs::write(&awkward, broken).unwrap();
+
+    for command in ["validate", "info"] {
+        let run = |json: &[&str]| {
+            let out = cim().arg(command).arg(&awkward).args(json).output();
+            out.unwrap()
+        };
+        let (plain, json) = (run(&[]), run(&["--json"]));
+        assert_eq!(plain.status.code(), json.status.code());
+        let text = String::from_utf8(json.stdout).unwrap();
+        assert!(common::json_is_well_formed(&text), "one document: {text}");
+        assert!(text.contains(r#""rule":"CIM"#), "{text}");
+        assert!(text.contains(r#"quote\" and \\ tab\u0009.xml"#), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }

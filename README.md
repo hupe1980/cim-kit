@@ -34,6 +34,26 @@ println!("{} findings", report.len());
 # Ok::<(), cim_kit::Error>(())
 ```
 
+## 📊 Status
+
+Pre-1.0 and published on crates.io; a minor version may break the API, and
+[CHANGELOG.md](CHANGELOG.md) names every break.
+
+**Proven**, by tests over the published ENTSO-E models:
+
+* both conformity corpora are read, and written back file for file and value for value;
+* a change set turns any of those models into an edited copy of it, deletions, class changes
+  and compounds included; every change set ENTSO-E publishes for them applies to its base;
+* PowSyBl builds the same network from a re-export as from the original (the four CGMES 3.0
+  configurations and one 2.4.15 archive it is run on), and the RDF export passes ENTSO-E's
+  CGMES 3.0 SHACL shapes.
+
+**Not proven**: use in production by a system operator; exchange with vendor systems other
+than through those published files; compounds and Dynamics or Geographical Location at
+scale, which the corpora hardly contain; SHACL conformance of CGMES 2.4.15, whose published
+shapes no conforming engine accepts. There has been no external security audit; see
+[SECURITY.md](SECURITY.md).
+
 ## 📦 Install
 
 ```bash
@@ -65,35 +85,25 @@ cim apply    before/ --change change.xml --out after/   # and the receiving half
 ```
 
 Inputs may be files, zip archives or directories. A document result is the whole of stdout;
-reports go to stderr. See [the command-line reference][cli].
+reports go to stderr. `info` and `validate` take `--json` for pipelines. See
+[the command-line reference][cli].
 
 ## ✅ What makes it correct
 
 Each point is enforced by a test against the published conformity models.
 
-* **A model is a set of files.** Objects merge by mRID across profiles; contradictions are
-  reported (`CIM0018`), not resolved silently.
-* **An identifier is a UUID, not its spelling.** Hyphenless and absolute-IRI forms resolve
-  to the same object.
-* **Provenance decides the export.** Each value and object records the file it came from,
-  so a re-export reproduces the original file set.
-* **Element classes and `rdf:ID`/`rdf:about` come from the profile RDFS**, not from guesses.
-* **A number's spelling is kept.** `2.62637E-05` is written back as read; equality still
-  compares numbers.
-* **Compounds are values.** Nested `StreetAddress` and similar are read as structures.
-* **The vintage is detected from the namespace.** A mismatch is reported (`CIM0021`).
-* **A read succeeds only for a whole, well-formed document.** Truncated or broken XML, and
-  a prefix used outside its declaration's scope, are errors under either strictness; a
-  failed read changes nothing.
-* **Lenient reading reports what it tolerated**, in a bounded report. A property given twice
-  for one object, in one element or in two descriptions, is reported (`CIM0018`) with both
-  positions.
-* **Input is bounded.** 8 GiB per load by default, archives counted decompressed;
-  `--max-input` raises it. Entities are never expanded or fetched.
-* **Unrepresentable values are refused.** Characters XML 1.0 cannot hold and non-`NCName`
-  `rdf:ID`s are reported (`CIM0019`, `CIM0020`) and never written.
-* **Output is checked by other parsers.** XML and N-Triples grammars, PowSyBl (same network
-  from a re-export as from the original) and rdflib, in CI.
+* **A model is a set of files.** Objects merge by mRID across profiles, however the UUID is
+  spelled; contradictions are reported (`CIM0018`), not resolved silently.
+* **A read succeeds only for a whole, well-formed document.** Truncated or broken XML is an
+  error, and a failed read changes nothing.
+* **Lenient reading reports what it tolerated**, with a stable rule code and byte position.
+* **A re-export reproduces the original file set**: element classes, `rdf:ID` or `rdf:about`,
+  and each number's spelling (`2.62637E-05`). `SaveReport::unwritten` counts what no file
+  could take.
+* **Input is bounded.** 8 GiB per load by default, archives counted decompressed. Entities
+  are never expanded or fetched.
+* **Output is checked by other parsers**: XML and N-Triples grammars, PowSyBl and rdflib,
+  in CI.
 
 Details: [conformance][conformance].
 
@@ -139,14 +149,15 @@ use cim_kit::diff::DiffOptions;
 let base = Dataset::load_dir(SCHEMA, "before")?;
 let updated = Dataset::load_dir(SCHEMA, "after")?;
 
-let change = base.difference_to(&updated, &DiffOptions::default());
+let change = base.difference_to(&updated, &DiffOptions::default())?;
 cim_kit::writer::write_difference(SCHEMA, &change.model, std::io::stdout(), &Default::default())?;
 # Ok(()) }
 ```
 
-Applying a computed change set to its base reproduces the target exactly. A change set
-applies only to its own base: an unmet `md:Model.Supersedes` or `dm:preconditions` is
-refused before anything changes. [More][diff]
+Applying a computed change set to its base gives the target's content, deleted objects,
+class changes and compounds included. A change set applies only to its own base: an unmet
+`md:Model.Supersedes` or `dm:preconditions` is an error, before anything changes. The result
+carries the change set's identifier, so change sets chain. [More][diff]
 
 ## 🏗️ Design
 

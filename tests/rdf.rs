@@ -1,14 +1,7 @@
-//! Standard RDF output.
+//! Standard RDF output: `urn:uuid:` subjects, predicates from the vocabulary, and every
+//! literal typed from the profile.
 //!
-//! CIM/XML is not RDF/XML and carries no datatypes, so a CGMES consumer cannot hand it to
-//! an RDF toolchain or validate it against the SHACL shapes ENTSO-E publishes beside the
-//! RDFS this crate is generated from. These tests pin the mapping that closes that gap:
-//! `urn:uuid:` subjects, predicates from the vocabulary, and every literal typed from the
-//! profile.
-//!
-//! The end-to-end proof — exporting a published conformity model and validating it against
-//! ENTSO-E's own shapes with a SHACL engine — is `cargo xtask shacl`, since running
-//! SHACL is deliberately not this crate's job.
+//! Validation of the export against ENTSO-E's shapes is `cargo xtask shacl`.
 
 #![cfg(feature = "cgmes3")]
 
@@ -293,14 +286,33 @@ fn an_identifier_that_is_no_uuid_becomes_a_blank_node_or_a_named_one() {
     assert!(!named.contains("_:"), "{named}");
 }
 
-/// A UUID written without hyphens is still a UUID, and must get a `urn:uuid:` IRI.
-///
-/// Published CGMES 2.4.15 boundary files spell identifiers that way. Treating them as
-/// opaque text — which is the obvious reading of "not the form 61970-552 requires" — put
-/// every object of those files into the graph as a **blank node**, which has no global
-/// name, cannot be the target of a SHACL `sh:targetNode`, and does not join to the same
-/// object exported from a different file. The spelling is a property of the document; the
-/// identity is not.
+/// An identifier that is an IRI already names its object globally.
+#[test]
+fn an_identifier_that_is_an_iri_is_the_objects_name() {
+    let iri = "http://example.invalid/grid#Line7";
+    let mut ds = Dataset::new(SCHEMA);
+    ds.insert(Object::new(classes::ACLineSegment, Mrid::parse(iri)));
+    let mut t = Object::new(classes::Terminal, Mrid::parse(B));
+    let line = Value::Reference(Mrid::parse(iri));
+    t.set(attrs::terminal::ConductingEquipment, line);
+    ds.insert(t);
+
+    let nt = render(&ds, &RdfOptions::new(Syntax::NTriples));
+    common::check_ntriples(&nt).unwrap();
+    assert!(
+        nt.contains(&format!(
+            "<{iri}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"
+        )),
+        "{nt}"
+    );
+    assert!(
+        nt.contains(&format!("Terminal.ConductingEquipment> <{iri}> .")),
+        "{nt}"
+    );
+}
+
+/// A UUID written without hyphens is still a UUID and gets a `urn:uuid:` IRI, not a blank
+/// node. Published CGMES 2.4.15 boundary files spell identifiers that way.
 #[test]
 fn a_compact_uuid_keeps_its_global_name_in_rdf() {
     let compact = Mrid::parse("_c1d5c14b8f8011e08e4d00247eb1f55e");

@@ -1,12 +1,13 @@
 [package]
-# `cim` is taken on crates.io; the library keeps Cargo's default name `cim_kit` so the
-# import matches the package. Published as `cim-rs` up to 0.3.
+# `cim` is another crate on crates.io; the library is `cim_kit`.
 name = "cim-kit"
-version = "0.6.0"
+version = "0.7.0"
 description = "IEC CIM/CGMES for power systems: CIM/XML I/O that reproduces the file set, profile-aware validation, typed RDF export"
 keywords = ["cim", "cgmes", "iec61970", "power-systems", "grid"]
 categories = ["science", "parser-implementations", "encoding"]
 readme = "README.md"
+homepage = "https://hupe1980.github.io/cim-kit/"
+documentation = "https://docs.rs/cim-kit"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -20,6 +21,7 @@ exclude = [
     "/.github",
     "/.cargo",
     "/deny.toml",
+    "/packaging",
     "/CONTRIBUTING.md",
     # The containerised PowSyBl and rdflib harnesses.
     "/crossvalidate",
@@ -46,13 +48,12 @@ repository = "https://github.com/hupe1980/cim-kit"
 authors = ["Frank Hübner <hupe@huebner-frank.de>"]
 
 [workspace.dependencies]
-quick-xml = "0.42"
+quick-xml = "0.43"
 anyhow = "1"
 
 [dependencies]
 quick-xml.workspace = true
-# 9.0.5: first release clear of RUSTSEC-2026-0367/0368/0369/0429/0545/0548. Only Deflate,
-# which is what CGMES archives use.
+# At least 9.0.5, which has no open advisories. Only Deflate, which CGMES archives use.
 zip = { version = "9.0.5", optional = true, default-features = false, features = [
     "deflate-flate2-zlib-rs",
 ] }
@@ -103,6 +104,10 @@ harness = false
 required-features = ["cgmes3"]
 # Otherwise `cargo test` runs the benchmark over the whole corpus in a debug build.
 test = false
+
+# The corpus tests read hundreds of megabytes: twenty times faster, assertions still on.
+[profile.test]
+opt-level = 1
 
 [package.metadata.docs.rs]
 all-features = true

@@ -190,10 +190,10 @@ jobs:
           archive=concepts/references/test-models/cas-2.0/MicroGrid/BaseCase_BC/CGMES_v2.4.15_MicroGridTestConfiguration_BC_Assembled_v2.zip
           cargo xtask crossvalidate "$archive" --vintage cgmes2
 
-  # Portability and supply chain. `wasm32-unknown-unknown` because it has no filesystem;
+  # Portability. `wasm32-unknown-unknown` because it has no filesystem;
   # the reader takes any `BufRead`.
   portability:
-    name: wasm32, MSRV, licenses & advisories
+    name: wasm32 & MSRV
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -206,7 +206,6 @@ jobs:
       - run: cargo build -p cim-kit --target wasm32-unknown-unknown --no-default-features --features cgmes2,zip
       - name: Minimum supported Rust version
         run: cargo +1.88.0 build -p cim-kit --all-features
-      - uses: EmbarkStudios/cargo-deny-action@v2
 
   fuzz:
     name: fuzz targets build
@@ -221,3 +220,4 @@ jobs:
       # tests/robustness.rs covers the same contract on stable in the main job.
       - run: cargo fuzz run read_cimxml -- -max_total_time=60
       - run: cargo fuzz run roundtrip -- -max_total_time=60
+      - run: cargo fuzz run difference -- -max_total_time=60

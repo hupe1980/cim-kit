@@ -1,8 +1,6 @@
 # Zola configuration for the cim-kit documentation site.
 #
-# Built and deployed by .github/workflows/site.yml. Everything the site needs is in this
-# directory: no theme submodule, no npm, no CDN — a page that fetches nothing renders the
-# same in ten years as it does today, and passes a strict content-security policy.
+# Built and deployed by .github/workflows/site.yml. Self-contained: no theme, npm or CDN.
 
 base_url = "https://hupe1980.github.io/cim-kit"
 title = "cim-kit"
@@ -13,8 +11,7 @@ author = "Frank Hübner"
 compile_sass = false
 minify_html = true
 build_search_index = true
-generate_feeds = true
-feed_filenames = ["atom.xml"]
+generate_feeds = false
 
 taxonomies = []
 
@@ -23,8 +20,7 @@ smart_punctuation = false
 bottom_footnotes = true
 insert_anchor_links = "right"
 
-# Highlighting is emitted as classes, with the palette in two stylesheets the page picks
-# between by colour scheme — so a dark-mode reader gets dark code without any JavaScript.
+# Classes, with one stylesheet per colour scheme.
 [markdown.highlighting]
 style = "class"
 light_theme = "ayu-light"
@@ -35,16 +31,14 @@ add_color_scheme = true
 index_format = "elasticlunr_json"
 
 [extra]
-# Shown in the header and in structured data.
 repository = "https://github.com/hupe1980/cim-kit"
 crate = "https://crates.io/crates/cim-kit"
 api_docs = "https://docs.rs/cim-kit"
 license = "MIT OR Apache-2.0"
-# Keywords carried into <meta name="keywords"> and the JSON-LD description.
+# For the structured data.
 keywords = "CIM, CGMES, IEC 61970, IEC 61970-552, Rust, power systems, grid model, RDF, SHACL, energy, TSO, ENTSO-E"
 
-# The documentation pages, in reading order. Zola can sort a section by weight, but the
-# sidebar has to render before the section is known on every page, so the order lives here.
+# The header navigation. The sidebar lists the documentation pages by weight.
 [[extra.nav]]
 name = "Docs"
 path = "docs/"
@@ -65,6 +59,5 @@ path = "https://github.com/hupe1980/cim-kit"
 external = true
 
 [link_checker]
-# docs.rs answers 404 until the crate is first published, and crates.io likewise. Skipping
-# the prefix keeps `zola check` useful for everything else rather than permanently red.
-skip_prefixes = ["https://docs.rs/cim-kit", "https://crates.io/crates/cim-kit"]
+# crates.io refuses automated requests.
+skip_prefixes = ["https://crates.io/"]

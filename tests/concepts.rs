@@ -1,26 +1,9 @@
-//! The internal architecture notes, checked for the mistakes prose cannot make loudly.
+//! The maintainers' internal notes under `concepts/`, checked for dangling references.
 //!
-//! `concepts/` is gitignored — it is internal, not published — so this test **skips when
-//! the notes are absent**, which is what CI and every consumer of the crate see. It runs on
-//! the machine that has them, which is the only machine that can break them.
-//!
-//! What it checks is the class of error that reads perfectly and is wrong:
-//!
-//! * `D` and `R` numbers are **stable identifiers** cited from the other documents and
-//!   from code comments, so a citation to one that does not exist is a dangling reference
-//!   nothing else would catch;
-//! * the entries are numbered contiguously from 1, because a gap means an entry was
-//!   deleted and the identifiers after it silently changed meaning;
-//! * the counts the prose states — "Thirty-six things", "Ten rules" — agree with the
-//!   number of entries, because a list that grows and a sentence that does not is the
-//!   cheapest wrong thing to write;
-//! * every relative link between the documents resolves;
-//! * every roadmap item names one local Spec Kit specification under `specs/`, and every
-//!   numbered specification there is named by one item.
-//!
-//! The same reasoning as `tests/docs.rs`, which guards the *published* prose: a document
-//! with no automated check on its content is where the drift lands, and it lands in the
-//! part that looks most authoritative.
+//! `concepts/` is gitignored, so these tests skip when it is absent, as in CI. They check
+//! that entry numbers are contiguous and every citation resolves, that counts stated in
+//! words match, that relative links resolve, and that every roadmap item names one
+//! specification.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -28,10 +11,8 @@ use std::path::{Path, PathBuf};
 
 fn concepts() -> Option<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("concepts");
-    // The *notes*, not the directory: `cargo xtask fetch-specs` puts the standards corpus
-    // in `concepts/references/`, so the directory exists on every machine that fetched it
-    // — including CI, which has the corpus and not the notes. Asking whether the directory
-    // exists made this test fail there instead of skipping (D59).
+    // The *notes*, not the directory: `cargo xtask fetch-specs` puts the standards corpus in
+    // `concepts/references/`, so the directory also exists where the notes do not.
     dir.join("README.md").is_file().then_some(dir)
 }
 

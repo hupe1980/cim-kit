@@ -1,9 +1,8 @@
-//! The prose, held to the same standard as the code.
+//! The published prose, checked.
 //!
-//! Every Rust example in the README and on the site is compiled as a doctest, which keeps
-//! the *code* in the documentation honest. Cross-references need their own check: `zola
-//! build` fails on a broken link between site pages, but the README and `CONTRIBUTING.md`
-//! are not site pages, and a renamed section leaves a live link that goes nowhere.
+//! README and site examples are doctests, and `zola build` checks links between site pages.
+//! These tests cover the rest: anchors in the README and `CONTRIBUTING.md`, the changelog's
+//! version, the rule catalogue.
 
 use std::path::{Path, PathBuf};
 
@@ -11,11 +10,8 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// GitHub's heading slug: lower-cased, punctuation dropped, spaces to hyphens.
-///
-/// An em dash is punctuation, so `A — B` yields `a--b`: it is dropped and the two spaces
-/// around it each become a hyphen. Getting that wrong would make this test report
-/// working links as broken, which is worse than not having it.
+/// GitHub's heading slug: lower-cased, punctuation dropped, spaces to hyphens. An em dash is
+/// punctuation, so `A — B` yields `a--b`.
 fn slug(heading: &str) -> String {
     heading
         .trim()
@@ -47,12 +43,8 @@ fn headings(text: &str) -> Vec<String> {
     out
 }
 
-/// Every `](#anchor)` in `text`, with the line it sits on.
-///
-/// Inline code spans are removed first. A link written inside backticks is not a link — it
-/// is prose *about* a link, which is exactly what a section explaining a broken one
-/// contains, and counting it would make this test unable to describe its own subject.
-/// Fenced blocks are skipped for the same reason.
+/// Every `](#anchor)` in `text`, with the line it sits on. Code spans and fenced blocks are
+/// skipped: a link inside one is not a link.
 fn anchor_links(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut in_fence = false;
@@ -112,11 +104,7 @@ fn check(path: &Path) {
     );
 }
 
-/// Every Rust snippet names the library `cim_kit`, which is what it is called.
-///
-/// The package is `cim-kit` and the library `cim_kit`; `cim` is a different crate on
-/// crates.io. The README and the site pages are doctests, so they cannot get this wrong;
-/// anything else is checked by nothing but this.
+/// Every Rust snippet names the library `cim_kit`: `cim` is a different crate on crates.io.
 #[test]
 fn documented_snippets_name_the_library_correctly() {
     for file in ["README.md", "CONTRIBUTING.md", "CHANGELOG.md"] {
@@ -142,10 +130,7 @@ fn every_internal_anchor_resolves_to_a_heading() {
 
 /// The changelog's newest entry is the version being built.
 ///
-/// Bumping the manifest and forgetting the changelog is the one mistake a changelog makes,
-/// and the release workflow — which checks the *tag* against the manifest — would not
-/// notice it. `CARGO_PKG_VERSION` is the manifest, so this compares the two documents that
-/// are supposed to agree.
+/// The release workflow checks the tag against the manifest, not the changelog.
 #[test]
 fn the_changelog_leads_with_the_version_being_built() {
     let text = std::fs::read_to_string(root().join("CHANGELOG.md")).expect("CHANGELOG.md");
@@ -219,4 +204,23 @@ fn a_link_written_as_code_is_prose_rather_than_a_link() {
     let both = anchor_links("`[a](#quoted)` and [b](#live)");
     assert_eq!(both.len(), 1);
     assert_eq!(both[0].1, "live");
+}
+
+/// `llms.txt` lists every page of the guide.
+#[test]
+fn llms_txt_names_every_guide_page() {
+    let site = root().join("site");
+    let Ok(index) = std::fs::read_to_string(site.join("static/llms.txt")) else {
+        eprintln!("skipping: site/static is not in the published tarball");
+        return;
+    };
+    for entry in std::fs::read_dir(site.join("content/docs")).expect("the guide") {
+        let name = entry.expect("a page").file_name();
+        let page = name.to_string_lossy();
+        let page = page.trim_end_matches(".md");
+        assert!(
+            page == "_index" || index.contains(&format!("/cim-kit/docs/{page}/")),
+            "site/static/llms.txt does not list {page}"
+        );
+    }
 }

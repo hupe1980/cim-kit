@@ -1,10 +1,8 @@
 //! CGMES 2.4.15 against its own published conformity corpus.
 //!
-//! This is the test that makes "a new vintage is a regeneration, not a rewrite" a claim
-//! rather than an aspiration: nothing outside the generated tables is vintage-specific,
-//! so the same reader, writer and validator are exercised here against a schema with a
-//! different namespace, a different extension prefix, an extra boundary profile, and
-//! vocabularies that predate the self-describing ontology header.
+//! The same reader, writer and validator, run against a schema with another namespace,
+//! another extension prefix, an extra boundary profile and vocabularies without an ontology
+//! header: nothing outside the generated tables is vintage-specific.
 
 #![cfg(all(feature = "cgmes2", feature = "zip"))]
 
@@ -294,10 +292,7 @@ fn applying_a_difference_reclassifies_an_object() {
     let is_diff = |p: &Path| p.to_string_lossy().to_ascii_uppercase().contains("_DIFF");
 
     // A Type 2 or Type 3 change set supersedes the *base case* Equipment and Topology
-    // models, which ship in a separate archive. Applying it to the difference archive's own
-    // files alone — which is what this test used to do — applied Equipment changes to a model
-    // with no Equipment in it: every retraction failed as a warning, every assertion made an
-    // object from nothing, and the test passed. The base check refused it on its first run.
+    // models, which ship in a separate archive, so that archive is loaded too.
     let mut pool: Vec<(Mrid, PathBuf)> = Vec::new();
     for (i, archive) in archives
         .iter()
@@ -320,14 +315,12 @@ fn applying_a_difference_reclassifies_an_object() {
         let mut diffs = Vec::new();
         for path in &diff_files {
             let file = std::fs::File::open(path).unwrap();
-            if let Some(diff) = cim_kit::reader::read_difference(
+            if let Ok((diff, _)) = cim_kit::reader::read_difference(
                 SCHEMA,
                 std::io::BufReader::new(file),
                 None,
                 &cim_kit::ReadOptions::default(),
-            )
-            .unwrap()
-            {
+            ) {
                 diffs.push((path.clone(), diff));
             }
         }
@@ -389,7 +382,7 @@ fn applying_a_difference_reclassifies_an_object() {
                     }
                 }
 
-                let report = ds.apply_difference(diff);
+                let report = ds.apply_difference(diff).unwrap();
                 assert!(
                     !report.has_errors(),
                     "{}: applying the difference to its own base failed:\n{report}",
@@ -637,14 +630,11 @@ fn the_rdf_export_works_on_the_older_vintage_as_well() {
     assert_eq!(subjects + ttl.matches(" ;\n").count(), triples);
 }
 
-/// A published boundary file's hyphen-less identifiers must still be `urn:uuid:` names.
+/// A published boundary file's hyphen-less identifiers are `urn:uuid:` names in RDF.
 ///
-/// `CGMES_v2.4.15_FullGridTestConfiguration_BD_v1` writes nine of its objects as
-/// `rdf:ID="_1fa19c281c8f4e1eaad9e1cab70f923e"`. That is the UUID
-/// `1fa19c28-1c8f-4e1e-aad9-e1cab70f923e` with the hyphens left out, and reading it as
-/// opaque text — the obvious reading of "not the form IEC 61970-552 requires" — gave those
-/// objects **blank nodes** in the RDF export: no global name, unreachable by a SHACL
-/// `sh:targetNode`, and not joinable with the same object exported from another file.
+/// `CGMES_v2.4.15_FullGridTestConfiguration_BD_v1` writes nine objects as
+/// `rdf:ID="_1fa19c281c8f4e1eaad9e1cab70f923e"`. As opaque text they would be blank nodes,
+/// which no SHACL `sh:targetNode` reaches and no other file's graph joins.
 #[test]
 fn a_published_boundary_files_compact_identifiers_are_named_in_rdf() {
     use cim_kit::rdf::{RdfOptions, Syntax};

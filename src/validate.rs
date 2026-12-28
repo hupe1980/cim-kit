@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::dataset::Dataset;
-use crate::error::{Diagnostic, Report, Rule, Severity};
+use crate::error::{Diagnostic, Report, Rule};
 use crate::header::ModelHeader;
 use crate::mrid::{Mrid, MridForm};
 use crate::object::Object;
@@ -66,7 +66,8 @@ pub struct ValidateOptions {
     /// Restrict checks to these profiles. Empty means "the profiles the headers declare",
     /// falling back to every profile the schema knows.
     pub profiles: ProfileMask,
-    /// Stop after this many diagnostics. Prevents a broken file producing millions.
+    /// Stop after this many diagnostics; zero means no limit. Prevents a broken file
+    /// producing millions.
     pub max_diagnostics: usize,
 }
 
@@ -172,7 +173,7 @@ pub fn validate_with(dataset: &Dataset, options: &ValidateOptions) -> Report {
     }
 
     for (_, obj) in dataset.iter() {
-        if report.len() >= options.max_diagnostics {
+        if options.max_diagnostics != 0 && report.len() >= options.max_diagnostics {
             report.push(Diagnostic::warning(
                 Rule::Structure,
                 format!(
@@ -581,11 +582,11 @@ fn check_value(
                     schema.enumeration(schema.enum_value(*v).owner).name,
                 ),
                 Value::Enum(_) => {}
-                other => mismatch(schema.enumeration(want).name, shape_of(other)),
+                other => mismatch(schema.enumeration(want).name, other.shape()),
             },
             AttrKind::Association { .. } => {
                 if !matches!(value, Value::Reference(_)) {
-                    mismatch("a reference", shape_of(value));
+                    mismatch("a reference", value.shape());
                 }
             }
             AttrKind::Compound(want) => match value {
@@ -598,7 +599,7 @@ fn check_value(
                         check_value(schema, v, *a, class, mrid, options, report);
                     }
                 }
-                other => mismatch(schema.class(want).name, shape_of(other)),
+                other => mismatch(schema.class(want).name, other.shape()),
             },
         }
     }
@@ -629,10 +630,6 @@ fn check_value(
 /// declares — and the two must not drift apart.
 fn primitive_mismatch(p: crate::schema::Primitive, value: &Value) -> Option<&'static str> {
     (!value.fits(p)).then(|| value.shape())
-}
-
-fn shape_of(v: &Value) -> &'static str {
-    v.shape()
 }
 
 /// Report values whose own file declared no profile that declares the attribute.
@@ -716,16 +713,18 @@ fn check_merge_conflicts(dataset: &Dataset, report: &mut Report) {
     }
 }
 
-/// Check that every `md:Model.DependentOn` was satisfied by a loaded file.
+/// Check that every `md:Model.DependentOn` was satisfied by a loaded file: the model named,
+/// or one that supersedes it, since a file keeps its header when a model it depends on is
+/// replaced (IEC 61970-552 §5.3).
 fn check_dependencies(dataset: &Dataset, report: &mut Report) {
-    let loaded: Vec<&Mrid> = dataset
+    let loaded: std::collections::HashSet<&Mrid> = dataset
         .headers()
         .iter()
-        .filter_map(|h| h.id.as_ref())
+        .flat_map(|h| h.id.iter().chain(&h.supersedes))
         .collect();
     for h in dataset.headers() {
         for dep in &h.dependent_on {
-            if !loaded.contains(&dep) {
+            if !loaded.contains(dep) {
                 report.push(
                     Diagnostic::warning(
                         Rule::UnsatisfiedDependency,
@@ -815,70 +814,43 @@ pub struct ProfileCoverage {
     pub missing_required: usize,
 }
 
-/// Report, per profile, how much of it the dataset actually carries.
-///
-/// One pass over the model rather than one per profile: on a nation-scale model the
-/// difference is eleven walks of a quarter of a million objects versus one.
+/// Report, per profile, how much of it the dataset actually carries: what an export of
+/// that profile holds.
 pub fn profile_coverage(dataset: &Dataset) -> Vec<ProfileCoverage> {
     let schema = dataset.schema();
-    let n = schema.profiles.len();
-    let mut objects = vec![0usize; n];
-    let mut attributes = vec![0usize; n];
-    let mut missing_required = vec![0usize; n];
-
-    for (_, obj) in dataset.iter() {
-        let class = schema.class(obj.class());
-        // Profiles this object contributes at least one value to.
-        let mut touched: ProfileMask = 0;
-        for attr_id in class.all_attrs {
-            let def = schema.attr(*attr_id);
-            let slots = obj.get_all(*attr_id);
-            if slots.is_empty() {
-                if def.mult.is_required() {
-                    for (i, missing) in missing_required.iter_mut().enumerate() {
-                        let mask = ProfileId(i as u16).mask();
-                        if class.profiles & mask != 0 && def.used_in & mask != 0 {
-                            *missing += 1;
-                        }
-                    }
-                }
-                continue;
-            }
-            // Count exactly what the writer would emit, so the report cannot drift from
-            // the export: both go through `effective_profiles`.
-            for s in slots {
-                let effective = schema.effective_profiles(s.attr, s.profiles);
-                for (i, count) in attributes.iter_mut().enumerate() {
-                    let mask = ProfileId(i as u16).mask();
-                    if effective & mask != 0 && class.profiles & mask != 0 {
-                        *count += 1;
-                        touched |= mask;
-                    }
-                }
-            }
-        }
-        for (i, count) in objects.iter_mut().enumerate() {
-            if touched & ProfileId(i as u16).mask() != 0 {
-                *count += 1;
-            }
-        }
-    }
-
-    schema
+    let mut out: Vec<ProfileCoverage> = schema
         .profiles
         .iter()
         .enumerate()
         .map(|(i, p)| ProfileCoverage {
             profile: ProfileId(i as u16),
             keyword: p.keyword,
-            objects: objects[i],
-            attributes: attributes[i],
-            missing_required: missing_required[i],
+            objects: 0,
+            attributes: 0,
+            missing_required: 0,
         })
-        .collect()
-}
+        .collect();
 
-/// Convenience: does this report block a conforming export?
-pub fn is_conforming(report: &Report) -> bool {
-    report.count(Severity::Error) == 0
+    for (_, obj) in dataset.iter() {
+        let within = crate::writer::object_profiles(schema, obj);
+        let each = |out: &mut [ProfileCoverage], mask: ProfileMask, f: fn(&mut ProfileCoverage)| {
+            for c in out.iter_mut() {
+                if c.profile.mask() & mask != 0 {
+                    f(c);
+                }
+            }
+        };
+        each(&mut out, within, |c| c.objects += 1);
+        for s in obj.slots() {
+            let by = schema.effective_profiles(s.attr, s.profiles);
+            each(&mut out, by & within, |c| c.attributes += 1);
+        }
+        for &a in schema.class(obj.class()).all_attrs {
+            let def = schema.attr(a);
+            if def.mult.is_required() && !obj.has(a) {
+                each(&mut out, def.used_in & within, |c| c.missing_required += 1);
+            }
+        }
+    }
+    out
 }

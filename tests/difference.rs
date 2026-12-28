@@ -52,7 +52,7 @@ fn reads_a_published_difference_model() {
         &ReadOptions::default(),
     )
     .unwrap()
-    .expect("document declares a dm:DifferenceModel");
+    .0;
 
     println!(
         "difference: {} reverse, {} forward statements, {} objects affected",
@@ -74,12 +74,17 @@ fn reads_a_published_difference_model() {
     assert!(!diff.header.profiles.is_empty());
 
     // Every statement must name a resolvable predicate.
-    for s in diff.reverse.iter().chain(&diff.forward) {
+    for s in diff
+        .reverse
+        .iter()
+        .chain(&diff.forward)
+        .flat_map(|d| &d.statements)
+    {
         assert!(
-            SCHEMA.find_attr(&s.predicate_ns, &s.predicate).is_some(),
-            "unknown predicate {} in {}",
-            s.predicate,
-            s.predicate_ns
+            SCHEMA.find_attr(&s.ns, &s.name).is_some(),
+            "unknown property {} in {}",
+            s.name,
+            s.ns
         );
     }
 }
@@ -105,25 +110,26 @@ fn applying_a_difference_changes_the_model_and_reverses_cleanly() {
         &ReadOptions::default(),
     )
     .unwrap()
-    .unwrap();
+    .0;
 
     // Record the values the difference is going to touch.
     let before: Vec<(Mrid, String, Option<String>)> = diff
         .forward
         .iter()
-        .filter_map(|s| {
-            let attr = SCHEMA.find_attr(&s.predicate_ns, &s.predicate)?;
-            let obj = ds.by_mrid(&s.subject)?;
+        .flat_map(|d| d.statements.iter().map(move |s| (&d.subject, s)))
+        .filter_map(|(subject, s)| {
+            let attr = SCHEMA.find_attr(&s.ns, &s.name)?;
+            let obj = ds.by_mrid(subject)?;
             Some((
-                s.subject.clone(),
-                s.predicate.clone(),
+                subject.clone(),
+                s.name.clone(),
                 obj.get(attr)
                     .map(|v| cim_kit::value::display_value(SCHEMA, v)),
             ))
         })
         .collect();
 
-    let report = ds.apply_difference(&diff);
+    let report = ds.apply_difference(&diff).unwrap();
     println!(
         "applied difference: {} diagnostics ({} errors)",
         report.len(),
@@ -133,13 +139,17 @@ fn applying_a_difference_changes_the_model_and_reverses_cleanly() {
 
     // Every forward statement must now be reflected in the model.
     let mut changed = 0;
-    for s in &diff.forward {
-        let Some(attr) = SCHEMA.find_attr(&s.predicate_ns, &s.predicate) else {
+    let asserted = diff
+        .forward
+        .iter()
+        .flat_map(|d| d.statements.iter().map(move |s| (&d.subject, s)));
+    for (subject, s) in asserted {
+        let Some(attr) = SCHEMA.find_attr(&s.ns, &s.name) else {
             continue;
         };
         let obj = ds
-            .by_mrid(&s.subject)
-            .unwrap_or_else(|| panic!("{} absent after applying difference", s.subject));
+            .by_mrid(subject)
+            .unwrap_or_else(|| panic!("{subject} absent after applying difference"));
         let stored = obj
             .get(attr)
             .map(|v| cim_kit::value::display_value(SCHEMA, v))
@@ -156,6 +166,7 @@ fn applying_a_difference_changes_the_model_and_reverses_cleanly() {
                     .unwrap_or_else(|| iri.clone()),
                 _ => Mrid::parse(iri).canonical(),
             },
+            StatementValue::Compound(_) => panic!("no published change set has one"),
         };
         let matches = stored == expected
             || match (stored.parse::<f64>(), expected.parse::<f64>()) {
@@ -164,8 +175,8 @@ fn applying_a_difference_changes_the_model_and_reverses_cleanly() {
             };
         assert!(
             matches,
-            "{}.{}: stored {stored:?} != {expected:?}",
-            s.subject, s.predicate
+            "{subject}.{}: stored {stored:?} != {expected:?}",
+            s.name
         );
         changed += 1;
     }
@@ -255,11 +266,11 @@ fn reverse_statements_retract_values() {
         &ReadOptions::default(),
     )
     .unwrap()
-    .unwrap();
+    .0;
     assert_eq!(diff.reverse.len(), 1);
     assert_eq!(diff.forward.len(), 1);
 
-    let report = ds.apply_difference(&diff);
+    let report = ds.apply_difference(&diff).unwrap();
     assert!(!report.has_errors(), "{report}");
 
     // The old value was retracted and the new one asserted — exactly one remains.
@@ -302,8 +313,8 @@ fn a_computed_difference_turns_the_base_into_the_target() {
         &ReadOptions::default(),
     )
     .unwrap()
-    .unwrap();
-    assert!(!target.apply_difference(&published).has_errors());
+    .0;
+    assert!(!target.apply_difference(&published).unwrap().has_errors());
     assert_ne!(
         projection(&base),
         projection(&target),
@@ -311,7 +322,9 @@ fn a_computed_difference_turns_the_base_into_the_target() {
     );
 
     // Now recover the change from the two states, and check it reproduces the target.
-    let computed = base.difference_to(&target, &DiffOptions::default());
+    let computed = base
+        .difference_to(&target, &DiffOptions::default())
+        .unwrap();
     println!(
         "computed: {} reverse, {} forward ({} added, {} removed, {} changed)",
         computed.model.reverse.len(),
@@ -321,18 +334,20 @@ fn a_computed_difference_turns_the_base_into_the_target() {
         computed.changed
     );
     assert!(!computed.is_empty(), "no change was detected");
-    assert!(!computed.report.has_errors(), "{}", computed.report);
 
-    let report = base.apply_difference(&computed.model);
+    let report = base.apply_difference(&computed.model).unwrap();
     assert!(!report.has_errors(), "{report}");
     assert_eq!(
         projection(&base),
         projection(&target),
         "applying the computed difference did not reproduce the target"
     );
+    assert_eq!(base.content_id(), target.content_id());
 
     // And a model differs from itself by nothing at all.
-    let none = target.difference_to(&target, &DiffOptions::default());
+    let none = target
+        .difference_to(&target, &DiffOptions::default())
+        .unwrap();
     assert!(none.is_empty(), "a model differs from itself");
 }
 
@@ -366,7 +381,9 @@ fn a_computed_difference_covers_every_kind_of_change() {
     o.set(attrs::identified_object::name, Value::Text("DS".into()));
     target.insert(o);
 
-    let d = base.difference_to(&target, &DiffOptions::default());
+    let d = base
+        .difference_to(&target, &DiffOptions::default())
+        .unwrap();
     assert_eq!((d.added, d.removed, d.changed), (1, 1, 1));
 
     // The change set must survive a trip through the serialized form, because that is how
@@ -378,13 +395,12 @@ fn a_computed_difference_covers_every_kind_of_change() {
     let reread =
         cim_kit::reader::read_difference(SCHEMA, xml.as_bytes(), None, &ReadOptions::default())
             .unwrap()
-            .expect("a dm:DifferenceModel");
+            .0;
 
-    let report = base.apply_difference(&reread);
+    let report = base.apply_difference(&reread).unwrap();
     assert!(!report.has_errors(), "{report}");
-    // The removed object is left as an empty shell — 61970-552 has no "delete" statement.
-    assert!(base.by_mrid(&b).is_some_and(|o| o.is_empty()));
-    assert_eq!(base.prune_empty(), 1);
+    assert!(base.by_mrid(&b).is_none(), "the removed object is gone");
+    assert_eq!(base.content_id(), target.content_id());
     assert_eq!(projection(&base), projection(&target));
 }
 
@@ -424,13 +440,17 @@ fn a_computed_difference_can_be_restricted_to_one_profile() {
         .unwrap()
         .set_in(ssh.mask(), attr, cim_kit::Value::from(old + 1.0));
 
-    let in_ssh = base.difference_to(&target, &DiffOptions::default().profiles(ssh.mask()));
+    let in_ssh = base
+        .difference_to(&target, &DiffOptions::default().profiles(ssh.mask()))
+        .unwrap();
     assert!(
         !in_ssh.is_empty(),
         "the SSH change is missing from an SSH diff"
     );
 
-    let in_eq = base.difference_to(&target, &DiffOptions::default().profiles(eq.mask()));
+    let in_eq = base
+        .difference_to(&target, &DiffOptions::default().profiles(eq.mask()))
+        .unwrap();
     assert!(
         in_eq.is_empty(),
         "an SSH-only change leaked into an Equipment change set: {} statements",
@@ -438,13 +458,10 @@ fn a_computed_difference_can_be_restricted_to_one_profile() {
     );
 }
 
-/// A change file re-exported as itself, even when its header carries no identifier.
+/// A change file is re-exported as itself, even when its header carries no identifier.
 ///
-/// `save_as_loaded` reproduces the file set a model was read from, and a change file holds
-/// statements rather than objects, so they have to be matched back to the header. The
-/// header's identifier is the obvious key and is not enough: `md:DifferenceModel` without an
-/// `rdf:about` is a defect the reader tolerates (`CIM0013`), and matching on identifier
-/// alone drops such a file from the export.
+/// An `md:DifferenceModel` without `rdf:about` is tolerated (`CIM0013`), so its statements
+/// cannot be matched to their header by identifier alone.
 #[test]
 fn a_change_file_without_an_identifier_is_still_re_exported() {
     const NS: &str = "http://iec.ch/TC57/CIM100#";
@@ -497,43 +514,6 @@ fn a_change_file_without_an_identifier_is_still_re_exported() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Both limits of the statement syntax are reported, not just the one that was.
-///
-/// A changed compound has always produced a diagnostic. Deletion — the other thing
-/// `rdf:parseType="Statements"` cannot express — was only counted, so a caller who applied
-/// a computed change set and compared content identifiers found an object that was empty
-/// rather than absent, with nothing in the report to say why.
-#[test]
-fn a_difference_says_that_it_cannot_delete_an_object() {
-    let id = Mrid::parse("51515151-5151-4151-8151-515151515151");
-    let mut base = Dataset::new(SCHEMA);
-    let mut going = Object::new(cim_kit::cgmes3::classes::Substation, id.clone());
-    going.set(
-        cim_kit::cgmes3::attributes::identified_object::name,
-        Value::from("gone"),
-    );
-    base.insert(going);
-
-    let target = Dataset::new(SCHEMA);
-    let change = base.difference_to(&target, &Default::default());
-
-    assert_eq!(change.removed, 1);
-    let said: Vec<String> = change.report.iter().map(|d| d.to_string()).collect();
-    assert!(
-        said.iter().any(|s| s.contains("cannot say so")),
-        "the deletion limit went unreported: {said:?}"
-    );
-
-    // And the reason it is worth saying: applying leaves a shell behind.
-    base.apply_difference(&change.model);
-    let left = base.by_mrid(&id).expect("the identifier remains");
-    assert!(left.is_empty(), "the object should have been emptied");
-    assert_ne!(base.content_id(), target.content_id());
-    // Which `prune_empty` is for.
-    base.prune_empty();
-    assert!(base.by_mrid(&id).is_none());
-}
-
 // ---------------------------------------------------------------------------
 // A change set knows what it changes
 // ---------------------------------------------------------------------------
@@ -546,14 +526,14 @@ fn read_change(text: &str) -> cim_kit::header::DifferenceModel {
         &ReadOptions::default(),
     )
     .unwrap()
-    .expect("a dm:DifferenceModel")
+    .0
 }
 
 fn read_change_file(path: &std::path::Path) -> cim_kit::header::DifferenceModel {
     let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
     cim_kit::reader::read_difference(SCHEMA, file, None, &ReadOptions::default())
         .unwrap()
-        .expect("a dm:DifferenceModel")
+        .0
 }
 
 fn loaded(dir: &std::path::Path) -> Dataset {
@@ -563,8 +543,12 @@ fn loaded(dir: &std::path::Path) -> Dataset {
     ds
 }
 
-fn refused(report: &cim_kit::Report) -> bool {
-    report.by_rule(cim_kit::Rule::UnsatisfiedDependency).count() == 1 && report.len() == 1
+/// Why the change set was refused.
+fn refusal(outcome: cim_kit::Result<cim_kit::Report>) -> String {
+    match outcome {
+        Err(e @ cim_kit::Error::NotApplicable { .. }) => e.to_string(),
+        other => panic!("applied: {other:?}"),
+    }
 }
 
 /// A one-object EQ document whose header has identifier `model`.
@@ -624,10 +608,9 @@ fn change(base: &str, from: &str, to: &str, precondition: Option<&str>) -> Strin
 const BASE: &str = "11111111-1111-4111-8111-111111111111";
 const OTHER: &str = "22222222-2222-4222-8222-222222222222";
 
-/// The published NL Equipment change set, applied to the BE model set by mistake, used to be
-/// applied anyway — retractions failing as warnings, assertions making objects from nothing.
-/// It is refused before anything changes; against its own base it applies, and once
-/// applied, its base is no longer the state the dataset holds, so it cannot apply twice.
+/// The published NL Equipment change set is refused by the BE model set before anything
+/// changes. Against its own base it applies, once: its base is then no longer the state the
+/// dataset holds.
 #[test]
 fn a_published_change_set_applies_to_its_base_and_to_nothing_else() {
     let nl = require_corpus!(common::cgmes3_model(
@@ -643,22 +626,15 @@ fn a_published_change_set_applies_to_its_base_and_to_nothing_else() {
 
     let mut wrong = loaded(&be);
     let before = projection(&wrong);
-    let report = wrong.apply_difference(&diff);
-    assert!(refused(&report), "{report}");
-    assert!(
-        report.to_string().contains("87da6373"),
-        "names what it supersedes: {report}"
-    );
+    let why = refusal(wrong.apply_difference(&diff));
+    assert!(why.contains("87da6373"), "names what it supersedes: {why}");
     assert_eq!(projection(&wrong), before, "nothing was applied");
 
     let mut right = loaded(&nl);
-    let report = right.apply_difference(&diff);
+    let report = right.apply_difference(&diff).unwrap();
     assert!(!report.has_errors(), "{report}");
-    let again = right.apply_difference(&diff);
-    assert!(
-        refused(&again),
-        "the second application finds its base replaced: {again}"
-    );
+    // The second application finds its base replaced.
+    refusal(right.apply_difference(&diff));
 }
 
 /// Every change set ENTSO-E publishes for CGMES 3.0 names a base that is published beside
@@ -694,14 +670,9 @@ fn every_published_change_set_applies_to_its_own_base() {
         });
         let home = home
             .unwrap_or_else(|| panic!("{}: no published model set holds its base", dir.display()));
-        let report = loaded(home).apply_difference(&diff);
-        assert_eq!(
-            report.by_rule(cim_kit::Rule::UnsatisfiedDependency).count(),
-            0,
-            "{} on {}: {report}",
-            dir.display(),
-            home.display()
-        );
+        loaded(home)
+            .apply_difference(&diff)
+            .unwrap_or_else(|e| panic!("{} on {}: {e}", dir.display(), home.display()));
     }
 }
 
@@ -711,6 +682,7 @@ fn a_change_set_needs_its_base_only_when_both_sides_can_say_what_it_is() {
     let mut ds = model(BASE, "1");
     assert!(
         !ds.apply_difference(&read_change(&change(BASE, "1", "2", None)))
+            .unwrap()
             .has_errors()
     );
 
@@ -725,7 +697,9 @@ fn a_change_set_needs_its_base_only_when_both_sides_can_say_what_it_is() {
         Value::Float(cim_kit::value::Real::new(1.0)),
     );
     built.insert(line);
-    let report = built.apply_difference(&read_change(&change(OTHER, "1", "2", None)));
+    let report = built
+        .apply_difference(&read_change(&change(OTHER, "1", "2", None)))
+        .unwrap();
     assert!(!report.has_errors(), "{report}");
 
     // A change set naming no base is not checked either.
@@ -733,7 +707,7 @@ fn a_change_set_needs_its_base_only_when_both_sides_can_say_what_it_is() {
     unnamed.header.supersedes.clear();
     let mut ds = model(BASE, "1");
     assert!(
-        !ds.apply_difference(&unnamed).has_errors(),
+        !ds.apply_difference(&unnamed).unwrap().has_errors(),
         "clearing the base is the bypass"
     );
 }
@@ -753,22 +727,23 @@ fn preconditions_are_kept_and_enforced() {
     );
 
     let mut holds = model(BASE, "1");
-    assert!(!holds.apply_difference(&diff).has_errors());
+    assert!(!holds.apply_difference(&diff).unwrap().has_errors());
 
     let mut fails = model(BASE, "5");
     let before = projection(&fails);
-    let report = fails.apply_difference(&read_change(&change(BASE, "5", "2", Some("1"))));
-    assert!(refused(&report), "{report}");
-    assert!(report.to_string().contains("precondition"), "{report}");
+    let why = refusal(fails.apply_difference(&read_change(&change(BASE, "5", "2", Some("1")))));
+    assert!(why.contains("precondition"), "{why}");
     assert_eq!(projection(&fails), before);
 }
 
-/// Baseline SR-009: a retraction that does not hold is reported, not refused — published
-/// change sets reconcile files that disagree, so it is evidence rather than grounds.
+/// A retraction that does not hold is reported, not refused: published change sets
+/// reconcile files that disagree.
 #[test]
 fn a_retraction_that_does_not_hold_is_reported() {
     let mut ds = model(BASE, "1");
-    let report = ds.apply_difference(&read_change(&change(BASE, "9", "2", None)));
+    let report = ds
+        .apply_difference(&read_change(&change(BASE, "9", "2", None)))
+        .unwrap();
     assert!(!report.has_errors(), "a warning, not an error: {report}");
     assert!(
         report.iter().any(|d| d.message.contains("ACLineSegment.r")),
@@ -777,31 +752,89 @@ fn a_retraction_that_does_not_hold_is_reported() {
 }
 
 /// `Supersedes` names the base — what the change replaces — as every published change set
-/// does. It used to name the target, so each computed change set claimed to replace the
-/// state it produced; and its identifier ignored the base, so two changes into one target
-/// were one change.
+/// does.
 #[test]
 fn a_computed_change_set_names_its_base() {
     let base = model(BASE, "1");
     let target = model(OTHER, "2");
-    let diff = base.difference_to(&target, &DiffOptions::default()).model;
+    let diff = base
+        .difference_to(&target, &DiffOptions::default())
+        .unwrap()
+        .model;
     assert_eq!(
         diff.header.supersedes,
         vec![Mrid::parse(&format!("urn:uuid:{BASE}"))]
     );
 
-    assert!(!model(BASE, "1").apply_difference(&diff).has_errors());
     assert!(
-        refused(&model(OTHER, "2").apply_difference(&diff)),
-        "not onto the target"
+        !model(BASE, "1")
+            .apply_difference(&diff)
+            .unwrap()
+            .has_errors()
     );
+    // Not onto the target.
+    refusal(model(OTHER, "2").apply_difference(&diff));
 
-    let other_base = model("33333333-3333-4333-8333-333333333333", "3");
-    let second = other_base
-        .difference_to(&target, &DiffOptions::default())
-        .model;
-    assert_ne!(
-        diff.header.id, second.header.id,
-        "two bases, two change sets"
+    // The target is one model, and a change set is another document of it: IEC 61970-552
+    // gives both one identifier.
+    assert_eq!(diff.header.id, target.headers()[0].id);
+
+    // A target nothing names is identified by the change: two bases, two change sets.
+    let edited = |from: &str, r: &str| {
+        let base = model(from, r);
+        let mut target = base.clone();
+        let id = target.iter().next().unwrap().0;
+        let r = Value::from(7.0);
+        target
+            .get_mut(id)
+            .unwrap()
+            .set(attrs::ac_line_segment::r, r);
+        base.difference_to(&target, &DiffOptions::default())
+            .unwrap()
+            .model
+            .header
+    };
+    let (first, second) = (edited(BASE, "1"), edited(OTHER, "3"));
+    assert_ne!(first.id, second.id);
+    assert_ne!(first.id, Some(Mrid::parse(BASE)), "changed data, new model");
+    assert_eq!(first.id, edited(BASE, "1").id, "and reproducible");
+}
+
+/// An absolute IRI has no `rdf:ID` form (`rdf:ID` is an `NCName`), so a change set that adds
+/// such an object refers to it, in the model as in the document.
+#[test]
+fn an_object_named_by_an_iri_is_the_same_in_the_change_set_and_its_document() {
+    let doc = model_doc("11111111-0000-4000-8000-000000000001", "1");
+    let named = doc.replace(
+        "</rdf:RDF>",
+        "<cim:Disconnector rdf:about=\"http://example.org/grid#D1\">\
+         <cim:IdentifiedObject.name>D1</cim:IdentifiedObject.name>\
+         </cim:Disconnector></rdf:RDF>",
     );
+    assert_ne!(doc, named);
+    let read = |text: &str| {
+        let mut ds = Dataset::new(SCHEMA);
+        let options = cim_kit::reader::ReadOptions::strict();
+        cim_kit::reader::read_into(&mut ds, text.as_bytes(), None, &options).unwrap();
+        ds
+    };
+    let (base, target) = (read(&doc), read(&named));
+    let change = base.difference_to(&target, &Default::default()).unwrap();
+    let mut out = Vec::new();
+    cim_kit::writer::write_difference(SCHEMA, &change.model, &mut out, &Default::default())
+        .unwrap();
+    let back = read_change(std::str::from_utf8(&out).unwrap());
+    assert_eq!(back.forward, change.model.forward);
+}
+
+/// Its result would carry the identifier of the state it changed.
+#[test]
+fn a_change_set_that_supersedes_itself_is_refused() {
+    let mut ds = model(BASE, "1");
+    let mut diff = read_change(&change(BASE, "1", "2", None));
+    diff.header.id = diff.header.supersedes.first().cloned();
+    let before = projection(&ds);
+    let why = refusal(ds.apply_difference(&diff));
+    assert!(why.contains("supersedes itself"), "{why}");
+    assert_eq!(projection(&ds), before);
 }

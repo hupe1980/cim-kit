@@ -102,13 +102,29 @@ impl Real {
     }
 }
 
-/// Equality is the number, not the spelling: `1.0` read from a file equals `1` computed in
-/// memory. It is `f64` equality, so `NaN` equals nothing, itself included.
-impl PartialEq for Real {
-    fn eq(&self, other: &Real) -> bool {
-        self.get() == other.get()
+impl Real {
+    /// The bits that identify the number: one pattern per value, so that equal values
+    /// hash and fingerprint alike.
+    pub(crate) fn identity_bits(&self) -> u64 {
+        let v = self.get();
+        if v.is_nan() {
+            f64::NAN.to_bits()
+        } else {
+            // `-0.0 + 0.0` is `0.0`; every other number is unchanged.
+            (v + 0.0).to_bits()
+        }
     }
 }
+
+/// Equality is the number, not the spelling: `1.0` read from a file equals `1` computed in
+/// memory. Unlike `f64`, `NaN` equals `NaN`, so a model holding one equals itself.
+impl PartialEq for Real {
+    fn eq(&self, other: &Real) -> bool {
+        self.identity_bits() == other.identity_bits()
+    }
+}
+
+impl Eq for Real {}
 
 impl fmt::Debug for Real {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -139,9 +155,9 @@ impl From<f64> for Real {
 ///
 /// The reasoning: Rust's `Display` for `f64` is the shortest decimal that round-trips, and
 /// [`format_float`] uses it inside `1e-5..1e16`. A text in that range which has no leading
-/// zero, no trailing fraction zero, no sign but `-`, no exponent and at most 17 significant
-/// digits and which parsed to `value` *is* that shortest form: any shorter decimal would
-/// round-trip to a different `f64`, and 17 digits always suffice to name one.
+/// zero, no trailing fraction zero, no sign but `-`, no exponent and at most 15 digits and
+/// which parsed to `value` *is* that shortest form: 15 significant decimal digits always
+/// survive the trip through an `f64`, so no other decimal that short names the same one.
 fn is_canonical_plain(value: f64, text: &str) -> bool {
     let abs = value.abs();
     if abs != 0.0 && !(1e-5..1e16).contains(&abs) {
@@ -177,9 +193,9 @@ fn is_canonical_plain(value: f64, text: &str) -> bool {
     {
         return false;
     }
-    // Enough digits to name any `f64` uniquely; beyond that a longer text can still parse
-    // to a value with a shorter rendering, so it is not decidable here.
-    int.len() + frac.map_or(0, str::len) <= 17
+    // `f64::DIGITS`: beyond it two spellings can parse to one value, so it is not
+    // decidable here.
+    int.len() + frac.map_or(0, str::len) <= f64::DIGITS as usize
 }
 
 /// The form this crate writes for `value` when nothing better is known.
@@ -230,10 +246,11 @@ impl Value {
             _ => None,
         }
     }
+    /// The value as an integer; a float only when it is one exactly.
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Value::Integer(i) => Some(*i),
-            Value::Float(f) => Some(f.get() as i64),
+            Value::Float(f) => integral(f.get()),
             _ => None,
         }
     }
@@ -339,9 +356,10 @@ impl Value {
             },
             Primitive::Integer => Value::Integer(
                 t.parse::<i64>()
+                    .ok()
                     // A few exporters write integral values with a decimal point.
-                    .or_else(|_| t.parse::<f64>().map(|f| f as i64))
-                    .map_err(|_| ParseValueError::new(prim, text))?,
+                    .or_else(|| t.parse::<f64>().ok().and_then(integral))
+                    .ok_or_else(|| ParseValueError::new(prim, text))?,
             ),
             Primitive::Float | Primitive::Decimal => {
                 let f = parse_float(t).ok_or_else(|| ParseValueError::new(prim, text))?;
@@ -356,6 +374,12 @@ impl Value {
             | Primitive::Uri => Value::Text(text.into()),
         })
     }
+}
+
+/// `f` as an integer when it is one exactly and an `f64` can tell it from its neighbours.
+fn integral(f: f64) -> Option<i64> {
+    const EXACT: f64 = (1u64 << f64::MANTISSA_DIGITS) as f64;
+    (f.fract() == 0.0 && f.abs() < EXACT).then_some(f as i64)
 }
 
 // Conversions for building models (`obj.set(attr, 2.2.into())`). Deliberately no

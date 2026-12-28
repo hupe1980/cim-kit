@@ -2,6 +2,9 @@
 title = "Performance"
 description = "Measured throughput of cim-kit on the ENTSO-E RealGrid conformity model — 112 MiB, 188,547 objects — and what the numbers come from."
 weight = 90
+
+[extra]
+seo_title = "CGMES parsing performance in Rust"
 +++
 
 Measured on the ENTSO-E `RealGrid` conformity model: **112 MiB, 188,547 objects, 1.1 million
@@ -10,12 +13,14 @@ measure parsing rather than the disk.
 
 | Operation | Time | Rate |
 |---|---|---|
-| Read | **0.40 s** | 282 MiB/s · 474k objects/s |
-| Write, as the file set it came from | **0.39 s** | 288 MiB/s |
-| Write as RDF (N-Triples, 1.3M triples) | **0.58 s** | |
-| Validate | **0.05 s** | 4.0M objects/s |
-| Diff against another model state | **0.08 s** | 2.3M objects/s |
+| Read | **0.45 s** | 249 MiB/s · 418k objects/s |
+| Write, as the file set it came from | **0.35 s** | 318 MiB/s |
+| Write as RDF (N-Triples, 1.3M triples) | **0.78 s** | |
+| Validate | **0.05 s** | 3.8M objects/s |
+| Diff against another model state | **0.04 s** | 4.3M objects/s |
 | Build the inverse index | **0.04 s** | |
+
+The best of seven runs.
 
 ```bash
 cargo bench -p cim-kit
@@ -44,7 +49,7 @@ use cim_kit::prelude::*;
 use cim_kit::cgmes3::SCHEMA;
 
 fn main() -> cim_kit::Result<()> {
-    let files = cim_kit::instance_files("RealGrid/");
+    let files = cim_kit::instance_files("RealGrid/")?;
 
     let read: Vec<cim_kit::Result<Dataset>> = std::thread::scope(|scope| {
         let readers: Vec<_> = files
@@ -65,17 +70,9 @@ fn main() -> cim_kit::Result<()> {
 ```
 
 A merged assembly and a sequential one produce the same `Dataset::content_id` (tested).
-On `RealGrid`'s four files:
-
-| | |
-|---|---|
-| Sequential load | 0.41 s |
-| Parallel read | 0.27 s |
-| …plus the merge | 0.31 s |
-
-The wall clock cannot fall below the largest file (one Equipment file dominates), and the
-merge costs about 40 ms here — worth it for a large set on an idle machine, not for a
-MicroGrid.
+On `RealGrid`'s four files the whole takes about a quarter less time than loading them in
+sequence. It cannot be faster than the largest file (one Equipment file dominates), and the
+merge has a cost: worth it for a large set on an idle machine, not for a MicroGrid.
 
 ## Compile time
 

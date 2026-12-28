@@ -2,6 +2,9 @@
 title = "Reading and writing"
 description = "Reading CIM/XML with cim-kit: lenient and strict modes, structured diagnostics, zip archives, and writing a model back as the file set it came from."
 weight = 30
+
+[extra]
+seo_title = "Read and write CIM/XML (CGMES) in Rust"
 +++
 
 ## Reading
@@ -44,6 +47,7 @@ tolerates broken XML. Lenient reading tolerates:
 | A comma that could be a decimal mark *or* a thousands separator | Refused rather than guessed at |
 | An unknown class or property | Skipped; flagged `CIM0001` / `CIM0002` |
 | Markup nested inside a value | Skipped with its content; the value stays its own element's text |
+| `1.5` or `1e300` for an integer | Dropped, object kept; flagged `CIM0003` — never rounded |
 | A single-valued property given twice in one element | The later value is kept; `CIM0018` error if they differ, `CIM0008` warning if equal |
 | One object described twice in a document (`rdf:ID`, then `rdf:about`) | Combined into one object; a value given by both is checked as above, with both positions. Defined twice with `rdf:ID`, or under unrelated classes: `CIM0005` |
 | An entity other than the five XML predefines, in text or in an attribute | Kept as text and flagged `CIM0003` — never expanded, never fetched |
@@ -105,17 +109,21 @@ error[CIM0018] EQ.xml@236: ACLineSegment.r is given twice: 1 at byte 187, then 2
 | Input | Error |
 |---|---|
 | Ends with an element open, or inside a tag — an interrupted transfer | `Error::Truncated`, naming the innermost open element |
-| An end tag that does not match, a second document element, text outside it, a bare `&` | `Error::Xml` |
+| An end tag that does not match, a second document element, text outside it, a bare `&`, an attribute given twice | `Error::Xml` |
 | A prefix not declared on the element or an ancestor, or a declaration Namespaces in XML forbids (`xmlns:p=""`, rebinding `xml`) | `Error::Xml` |
 
 Both carry `source` and `position` (also `Error::position()`), under either strictness.
 
 ### Unreadable files
 
-Under lenient reading a file or archive entry that cannot be read — broken XML, truncated,
-an archive that will not open — is reported as `CIM0022` with its name and position,
-listed in `LoadReport::failed`, contributes nothing, and the rest of the set is read.
-`--strict` refuses instead. Vintage detection asks each input in turn.
+`Dataset::load`, `load_dir` and `open` return a whole set or an error: a set with a file
+missing is another model. `load_files` with lenient options reads on instead. A file or
+archive entry that cannot be read — broken XML, truncated, an archive that will not open —
+is reported as `CIM0022` with its name and position, listed in `LoadReport::failed`,
+contributes nothing, and the rest of the set is read. `ReadOptions::strict()` refuses.
+
+A path that does not exist is an error everywhere, naming the path. Vintage detection asks
+each input in turn.
 
 ```text
 $ cim validate broken-set/
@@ -140,7 +148,8 @@ fn main() -> cim_kit::Result<()> {
 ```
 
 `cim_kit::instance_files(path)` walks a directory (or returns a single file), keeping the
-inputs that look like CIM, sorted so a load is reproducible.
+inputs that look like CIM, sorted so a load is reproducible. A symbolic link back into the
+tree is followed once.
 
 ### Headers
 
@@ -186,15 +195,21 @@ fn main() -> cim_kit::Result<()> {
     println!("{} file(s) written", saved.written.len());
 
     // Or one file per profile, for a model built programmatically.
-    let written = grid.save_all_profiles(dir, "MyModel")?;
-    println!("{} profile file(s)", written.len());
+    let saved = grid.save_all_profiles(dir, "MyModel")?;
+    assert!(saved.is_complete(), "{} object(s) in no file", saved.unwritten);
     Ok(())
 }
 ```
 
 `save_as_loaded` writes one file per loaded header, with that header, its declared profiles
-and every object whose element appeared in that document — so a merged model's files keep
-their own authority's objects, and boundary sets come back as they were.
+and every object whose element appeared in that document, in the form (`rdf:ID` or
+`rdf:about`) it had there — so a merged model's files keep their own authority's objects,
+and boundary sets come back as they were.
+
+An object or value added since goes to a file that serves its profile, of the object's own
+modelling authority where there is one. What no file can take — a State Variables value in a
+set without an SV file — is counted in `SaveReport::unwritten`, so a save that is not
+complete says so.
 
 A document with no `md:FullModel` declares no profile: its header is skipped, and objects
 that came only from it are counted in `SaveReport::unwritten`. `cim export` then writes one
@@ -209,12 +224,14 @@ cim export headerless/ --assume-profile EQ --out out/  # the file, as itself
 
 Both rules are read from the vocabulary:
 
-- **Element class.** A file names only classes its own profiles declare and whose mandatory
-  attributes the data supplies — an SSH file writes `<cim:Equipment rdf:about="…">` for an
+- **Element class.** The file whose profile introduces an object names its class. Any other
+  names the most specific class its own profiles declare and whose mandatory attributes the
+  data supplies — an SSH file writes `<cim:Equipment rdf:about="…">` for an
   `ACLineSegment`.
 - **`rdf:ID` or `rdf:about`**, per class per profile (see [Concepts](@/docs/concepts.md)): a
   class the file's profiles *define* gets `rdf:ID`; one they *mention but do not define*
-  gets `rdf:about`; one they do not mention gets `rdf:ID`.
+  gets `rdf:about`; one they do not mention gets `rdf:ID`. A model written back as its file
+  set keeps the form each file used.
 
 ```rust
 use cim_kit::cgmes3::{SCHEMA, classes};

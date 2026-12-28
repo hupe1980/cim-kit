@@ -4,6 +4,9 @@ description = "Guide to cim-kit: reading and writing CGMES model sets, validatin
 sort_by = "weight"
 template = "section.html"
 page_template = "page.html"
+
+[extra]
+seo_title = "CIM/CGMES in Rust: the cim-kit guide"
 +++
 
 `cim-kit` is a Rust library and command line for **IEC CIM** grid models in **CGMES 3.0**

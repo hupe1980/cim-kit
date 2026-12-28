@@ -1,0 +1,25 @@
+# cim-kit
+
+> Open-source Rust library and command line (`cim`) for IEC CIM power-system models in CGMES 3.0 and CGMES 2.4.15: reads, validates, edits and writes CIM/XML model sets, exports typed RDF (N-Triples, Turtle), and computes and applies IEC 61970-552 difference models. Licence: MIT OR Apache-2.0.
+
+- The package is `cim-kit`, the library `cim_kit`, the binary `cim`.
+- Install: `cargo add cim-kit`, `cargo install cim-kit --features cli`, or `brew install hupe1980/tap/cim-kit`.
+- It does not run SHACL, SPARQL or power flow, and does not read RDF back.
+
+## Documentation
+
+- [Getting started](https://hupe1980.github.io/cim-kit/docs/getting-started/): install, load a model set, navigate it with typed views
+- [Concepts](https://hupe1980.github.io/cim-kit/docs/concepts/): profiles, mRIDs, sparse storage, provenance
+- [Reading and writing](https://hupe1980.github.io/cim-kit/docs/reading-and-writing/): lenient and strict reading, limits, archives, saving a file set
+- [Validation](https://hupe1980.github.io/cim-kit/docs/validation/): the structural checks and rule codes CIM0001–CIM0022
+- [Standard RDF](https://hupe1980.github.io/cim-kit/docs/rdf/): N-Triples and Turtle export for SHACL engines and triple stores
+- [Difference models](https://hupe1980.github.io/cim-kit/docs/difference-models/): compute, read, apply and write change sets
+- [Command line](https://hupe1980.github.io/cim-kit/docs/cli/): commands, options, exit codes, JSON output
+- [Conformance](https://hupe1980.github.io/cim-kit/docs/conformance/): standards, profiles and what is verified
+- [Performance](https://hupe1980.github.io/cim-kit/docs/performance/): measured throughput
+
+## Reference
+
+- [API reference](https://docs.rs/cim-kit)
+- [Source](https://github.com/hupe1980/cim-kit)
+- [Changelog](https://github.com/hupe1980/cim-kit/blob/main/CHANGELOG.md)

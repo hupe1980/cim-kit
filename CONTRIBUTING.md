@@ -38,15 +38,16 @@ PYSHACL=.venv/bin/pyshacl cargo xtask shacl
     value.rs       Value: the attribute value domain
     object.rs      Object, Slot, Compound: sparse storage with per-value provenance
     dataset.rs     Dataset: object store and its indexes
-    header.rs      md:FullModel, dm:DifferenceModel, statements
+    header.rs      md:FullModel, dm:DifferenceModel, descriptions
     reader.rs      streaming CIM/XML parser, input budget
     writer.rs      deterministic CIM/XML writer
     rdf.rs         N-Triples / Turtle writer
-    diff.rs        change sets computed from two model states
+    diff.rs        change sets: computed from two model states, and applied
     validate.rs    structural checks
     view.rs        TypedView / TypedRef
     xml.rs         XML Char production, NCName, IRIs
-    load.rs        whole-model loading, difference application, zip, export
+    load.rs        whole-model loading, vintage detection, zip
+    save.rs        whole-model saving, as the loaded file set or per profile
     bin/cim.rs     the command line (`cli` feature)
     generated/     per vintage: schema tables, constants, typed views
   tests/           corpus sweeps, serialization, round trip, robustness, CLI, docs
@@ -110,7 +111,8 @@ cargo run --example changes     --features cgmes3 -- <base> <target>
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `ci.yml` | push and pull request | tests without the corpus; the suite per feature combination; conformance with the corpus and SHACL; PowSyBl and rdflib; `wasm32`, MSRV, `cargo-deny`; a short fuzz run |
+| `ci.yml` | push and pull request | tests without the corpus; the suite per feature combination; conformance with the corpus and SHACL; PowSyBl and rdflib; `wasm32`, MSRV; a short fuzz run |
+| `audit.yml` | push, pull request and daily | `cargo-deny` over every workspace member and both lock files |
 | `release.yml` | a `v*` tag | verifies, builds binaries, publishes to crates.io, creates the GitHub release, updates the Homebrew tap and install-tests it |
 | `site.yml` | push to `main`, pull request | builds the guide; deploys from `main` |
 
@@ -119,7 +121,7 @@ reader:
 
 ```bash
 CIM_QOCDC_ALL=1 cargo test --release --test qocdc --all-features   # all four QoCDC archives
-cargo +nightly fuzz run read_cimxml -- -max_total_time=900          # and `roundtrip`
+cargo +nightly fuzz run read_cimxml -- -max_total_time=900          # and `roundtrip`, `difference`
 ```
 
 ## The site

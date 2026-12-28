@@ -1,0 +1,30 @@
+name: Dependencies
+
+# On every change, and daily: an advisory is published without one.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deny:
+    name: advisories, licenses & sources (${{ matrix.manifest }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Two lock files: `fuzz` is a workspace of its own.
+        manifest: [Cargo.toml, fuzz/Cargo.toml]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: ${{ matrix.manifest }}
+          # Without `--workspace` cargo-deny looks at the root package alone, and passes.
+          arguments: --workspace --all-features --config deny.toml

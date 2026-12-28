@@ -1,11 +1,8 @@
 //! Which RDFS vocabularies make up each CIM vintage.
 //!
-//! Vintages differ in ways the files themselves do not always state. CGMES 3.0 carries an
-//! `owl:Ontology` block naming its keyword and version IRI, so its profiles describe
-//! themselves. CGMES 2.4.15 predates that convention: its vocabularies carry no ontology
-//! header, its Equipment profile ships as pre-combined Core / Operation / ShortCircuit
-//! files, and the profile IRIs that appear in instance headers exist only in the
-//! specification text. Both therefore need an explicit description here.
+//! CGMES 3.0 profiles name their keyword and version IRI in an `owl:Ontology` block. CGMES
+//! 2.4.15 has none, and its profile IRIs exist only in the specification text, so both are
+//! described here explicitly.
 
 /// How to interpret one RDFS file as a profile.
 pub struct ProfileSpec {
@@ -83,7 +80,7 @@ const fn p(keyword: &'static str, file: &'static str) -> ProfileSpec {
 ///   `Operation` and `ShortCircuit` stereotypes.
 ///
 /// The vocabularies come from ENTSO-E's `CGMES2415_Components_2020` archive, since the
-/// profiles library no longer carries them on its main branch (D53).
+/// profiles library no longer carries them on its main branch.
 const CGMES2: Vintage = Vintage {
     key: "cgmes2",
     title: "CGMES 2.4.15",

@@ -4,11 +4,9 @@
 //! cargo run --example inspect --features cgmes3 -- <model-directory-or-file>...
 //! ```
 //!
-//! The point is navigation. CIM associations are stored as identifiers, not pointers,
-//! because IEC 61970-501 serializes exactly one side of each — so following one *forwards*
-//! is a lookup ([`TypedRef::get`], or the generated `…_in(&dataset)` accessor) and
-//! following it *backwards* is an inverse index. Both are shown here: a voltage level
-//! names its substation, and finding a substation's voltage levels means inverting that.
+//! CIM associations are stored as identifiers. Following one forwards is a lookup
+//! ([`TypedRef::get`], or the generated `…_in(&dataset)` accessor); following it backwards,
+//! from a substation to its voltage levels, takes an inverse index.
 
 use cim_kit::cgmes3::{SCHEMA, views};
 use cim_kit::prelude::*;
@@ -22,10 +20,10 @@ fn main() -> cim_kit::Result<()> {
 
     // One walk, one sorted list, one dataset: several profile files describe the *same*
     // objects, so loading them together is what makes them a model rather than a pile.
-    let files: Vec<_> = args
-        .iter()
-        .flat_map(|a| cim_kit::instance_files(std::path::Path::new(a)))
-        .collect();
+    let mut files = Vec::new();
+    for arg in &args {
+        files.extend(cim_kit::instance_files(arg)?);
+    }
     let mut ds = Dataset::new(SCHEMA);
     let load = ds.load_files(&files, &ReadOptions::lenient())?;
     eprintln!(

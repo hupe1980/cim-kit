@@ -83,13 +83,8 @@ fn every_conformity_model_reads_without_diagnostics() {
     );
 }
 
-/// Export every model set as the files it was read from and compare the serialized form.
-///
-/// The projection-based round-trip tests compare the assembled *model*, which is blind to
-/// how objects are identified and to which file they land in. Comparing per file, per
-/// class, catches both — and both were wrong before: State Variables objects were written
-/// with `rdf:about` where the published files use `rdf:ID`, and a merged model put every
-/// modelling authority's equipment into every authority's Equipment file.
+/// Export every model set as the files it was read from and compare the serialized form, per
+/// file and class: how each object is identified, and which file it lands in.
 #[test]
 fn every_model_set_re_exports_as_the_files_it_came_from() {
     let root = require_corpus!(common::cgmes3_models());
@@ -170,12 +165,8 @@ fn every_model_set_re_exports_as_the_files_it_came_from() {
 
 /// Validate every model set and pin exactly what the checks find.
 ///
-/// Two errors survive, and both are properties of the published models rather than of this
-/// crate: FullGrid's `Cut` — a class CGMES 3.0 added — is carried in the Steady State
-/// Hypothesis file as a bare `<cim:Equipment>` with only `inService`, so the switch state
-/// that profile makes mandatory is genuinely absent. Pinning the census rather than
-/// asserting "no errors" keeps the test a regression guard: a new finding, or the
-/// disappearance of one of these, fails.
+/// The two errors are the published models' own: FullGrid's SSH file carries a `Cut` as a bare
+/// `<cim:Equipment>` with only `inService`, so its mandatory switch state is absent.
 #[test]
 fn corpus_validation_findings_are_exactly_the_known_ones() {
     let root = require_corpus!(common::cgmes3_models());
@@ -215,20 +206,10 @@ fn corpus_validation_findings_are_exactly_the_known_ones() {
     .collect();
     assert_eq!(errors, expected, "corpus validation errors changed");
 
-    // Merging assembles a model from its profile files, and a contradiction between two of
-    // them means one reading was discarded. Exactly two directories in the corpus produce
-    // any, and neither is a defective model set: `MicroGrid-Type3/IGMs` and its assembled
-    // counterpart `CGMs` each hold **24 hourly snapshots** of one grid, and this sweep
-    // loads a directory at a time. Merging 24 states of the same objects is supposed to
-    // contradict itself, and what contradicts is exactly what a time series varies —
-    // dispatch (`EquivalentInjection.p/q`, `RotatingMachine.p`, `EnergyConsumer.p`),
-    // switching (`ACDCTerminal.connected`, `Equipment.inService`), tap positions
-    // (`TapChanger.step`) and the topology those produce (`Terminal.TopologicalNode`).
-    // Every other model set in the corpus agrees with itself completely.
-    //
-    // Pinning the *location* rather than "none" is what makes this a regression guard: a
-    // new entry means a model set genuinely disagrees with itself, and an empty result
-    // means the detection stopped working.
+    // Exactly two directories contradict themselves: `MicroGrid-Type3/IGMs` and `CGMs` each
+    // hold 24 hourly snapshots of one grid, which differ in dispatch, switching, tap
+    // positions and topology. Pinned by location, so that an empty result, which would mean
+    // the detection stopped working, fails too.
     println!("directories whose files contradict each other: {contradicting:?}");
     let dirs: Vec<&str> = contradicting.keys().map(String::as_str).collect();
     assert_eq!(
@@ -249,15 +230,8 @@ fn corpus_validation_findings_are_exactly_the_known_ones() {
     );
 }
 
-/// Every model set must also come out as syntactically valid RDF.
-///
-/// The point of the RDF export is that somebody else's toolchain reads it, so "this crate
-/// can read it back" is not the bar — the N-Triples grammar is. Running the whole corpus
-/// through it is what catches an escaping mistake in the one identifier, name or IRI in a
-/// quarter of a million objects that happens to need escaping.
-///
-/// Validating the result against ENTSO-E's SHACL shapes needs a SHACL engine and is
-/// therefore a script rather than a test: `cargo xtask shacl`.
+/// Every model set also comes out as valid N-Triples, checked against the grammar rather than
+/// by reading it back. The SHACL shapes are `cargo xtask shacl`'s.
 #[test]
 fn every_model_set_exports_as_valid_rdf() {
     use cim_kit::rdf::{RdfOptions, Syntax};

@@ -1,8 +1,4 @@
-/* Client-side search over the Zola-generated elasticlunr index.
- *
- * The index is ~300 KB, which is far too much to load on a page a reader may never search,
- * so nothing is fetched until the box is first focused. Until then this file costs one
- * event listener. There is no server and no third party: the whole thing runs in the tab.
+/* Client-side search over Zola's elasticlunr index, fetched when the box is first focused.
  */
 (function () {
   var input = document.getElementById("q");

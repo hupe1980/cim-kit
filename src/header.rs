@@ -6,6 +6,7 @@
 //! rather than metadata to be skipped.
 
 use crate::mrid::Mrid;
+use crate::schema::{ProfileMask, Schema};
 
 /// Namespace of the model description vocabulary.
 pub const MD_NS: &str = "http://iec.ch/TC57/61970-552/ModelDescription/1#";
@@ -115,6 +116,14 @@ impl ModelHeader {
         }
     }
 
+    /// The declared profiles `schema` knows.
+    pub fn profile_mask(&self, schema: &Schema) -> ProfileMask {
+        self.profiles
+            .iter()
+            .filter_map(|iri| schema.profile_by_iri(iri))
+            .fold(0, |acc, p| acc | p.mask())
+    }
+
     /// Whether this header declares `profile_iri`, ignoring the version segment.
     pub fn declares_profile(&self, profile_iri: &str) -> bool {
         let stem = |s: &str| s.rsplit_once('/').map(|(a, _)| a).unwrap_or(s).to_owned();
@@ -135,51 +144,50 @@ impl ModelHeader {
     }
 }
 
-/// A difference model: statements to remove, then statements to add.
+/// A difference model: what to retract from a model, then what to assert.
 ///
-/// IEC 61970-552 defines a difference as a pair of RDF statement sets. Applying it means
-/// removing every reverse statement and then asserting every forward statement.
+/// Each side is a list of [`Description`]s, which IEC 61970-552 writes with the elements of
+/// an ordinary instance file. [`Dataset::difference_to`](crate::Dataset::difference_to)
+/// computes one and [`Dataset::apply_difference`](crate::Dataset::apply_difference)
+/// applies it; see [`diff`](mod@crate::diff).
 #[derive(Clone, Debug, Default)]
 pub struct DifferenceModel {
     pub header: ModelHeader,
-    /// Statements that must hold in the model before the change applies
-    /// (`dm:preconditions`). Every published change set carries the element and leaves it
-    /// empty; one that does not is refused by
-    /// [`Dataset::apply_difference`](crate::Dataset::apply_difference) when they fail.
-    pub preconditions: Vec<Statement>,
-    /// Statements describing the *previous* state, to be removed.
-    pub reverse: Vec<Statement>,
-    /// Statements describing the *new* state, to be added.
-    pub forward: Vec<Statement>,
+    /// What must hold in the model before the change applies (`dm:preconditions`).
+    pub preconditions: Vec<Description>,
+    /// The previous state, to be retracted.
+    pub reverse: Vec<Description>,
+    /// The new state, to be asserted.
+    pub forward: Vec<Description>,
 }
 
-/// One statement inside a difference model: a subject, a predicate and a value.
+/// What a difference model says about one object: one element of a statement set.
 ///
-/// Statements are kept in unresolved form (IRIs, raw text) because a difference model
-/// may legitimately reference objects and properties that are not in the dataset yet.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Statement {
-    /// mRID of the object the statement is about.
+/// Kept unresolved (IRIs, raw text), because a difference may name objects and properties
+/// the dataset does not have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Description {
+    /// mRID of the object described.
     pub subject: Mrid,
-    /// Class named on the statement group's element.
+    /// The class, when the element is the class element rather than `rdf:Description`.
     ///
-    /// A difference names its subject either with a bare `rdf:Description` — in which
-    /// case this is `None` — or with the class element itself. The latter carries real
-    /// information: a difference may *reclassify* an object, and the published CGMES
-    /// conformity tests do exactly that, replacing a `LinearShuntCompensator` with a
-    /// `NonlinearShuntCompensator` under the same identifier.
+    /// The type is a statement like any other: asserted, it creates or reclassifies the
+    /// object; retracted and not asserted again, it deletes it. An edit of an object that
+    /// stays names none.
     pub class: Option<QualifiedName>,
-    /// Whether the statement group introduced its subject (`rdf:ID`) rather than updating
-    /// one defined elsewhere (`rdf:about`).
-    ///
-    /// Both forms occur in the published change sets: an Equipment difference that adds
-    /// breakers writes `rdf:ID`, while one that edits a limit writes `rdf:about`. Keeping
-    /// the distinction is what lets a difference be written back as it was read.
-    pub defines_subject: bool,
-    /// Namespace IRI of the predicate.
-    pub predicate_ns: String,
-    /// Qualified predicate name, e.g. `TapChangerTablePoint.x`.
-    pub predicate: String,
+    /// Whether the element introduces its object (`rdf:ID`) rather than referring to one
+    /// another file introduces (`rdf:about`).
+    pub introduces: bool,
+    pub statements: Vec<Statement>,
+}
+
+/// One property of a [`Description`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Statement {
+    /// Namespace IRI of the property.
+    pub ns: String,
+    /// Its qualified name, e.g. `TapChangerTablePoint.x`.
+    pub name: String,
     pub value: StatementValue,
 }
 
@@ -190,24 +198,43 @@ pub struct QualifiedName {
     pub local: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatementValue {
     /// Element text.
     Literal(String),
     /// An `rdf:resource` IRI: another object, or an enumeration literal.
     Resource(String),
+    /// A compound, inline: `rdf:parseType="Resource"`.
+    Compound(Vec<Statement>),
 }
 
 impl DifferenceModel {
-    /// Objects touched by this difference, in first-seen order.
+    /// Whether the change set changes nothing.
+    pub fn is_empty(&self) -> bool {
+        self.reverse.is_empty() && self.forward.is_empty()
+    }
+
+    /// Objects this difference describes, in first-seen order.
     pub fn affected_objects(&self) -> Vec<Mrid> {
-        let mut seen = Vec::new();
-        for s in self.reverse.iter().chain(&self.forward) {
-            if !seen.contains(&s.subject) {
-                seen.push(s.subject.clone());
-            }
-        }
-        seen
+        let mut seen = std::collections::HashSet::new();
+        self.reverse
+            .iter()
+            .chain(&self.forward)
+            .filter(|d| seen.insert(&d.subject))
+            .map(|d| d.subject.clone())
+            .collect()
+    }
+}
+
+impl Description {
+    /// How many RDF statements this makes: its properties, and its type if it names one.
+    pub fn len(&self) -> usize {
+        self.statements.len() + usize::from(self.class.is_some())
+    }
+
+    /// Whether it says nothing but the identifier.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -229,19 +256,17 @@ mod tests {
 
     #[test]
     fn affected_objects_are_deduplicated_in_order() {
-        let mk = |m: &str, p: &str| Statement {
+        let mk = |m: &str| Description {
             subject: Mrid::parse(m),
             class: None,
-            defines_subject: false,
-            predicate_ns: "http://iec.ch/TC57/CIM100#".into(),
-            predicate: p.into(),
-            value: StatementValue::Literal("1".into()),
+            introduces: false,
+            statements: Vec::new(),
         };
         let a = "70c4656c-f7a0-4319-98bb-84fb5e2e9b37";
         let b = "c4e8eb3a-76b0-4192-91fe-c2f0a60af0df";
         let d = DifferenceModel {
-            reverse: vec![mk(a, "X.y"), mk(b, "X.y")],
-            forward: vec![mk(a, "X.z")],
+            reverse: vec![mk(a), mk(b)],
+            forward: vec![mk(a)],
             ..Default::default()
         };
         assert_eq!(d.affected_objects(), vec![Mrid::parse(a), Mrid::parse(b)]);

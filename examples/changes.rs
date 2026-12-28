@@ -4,13 +4,8 @@
 //! cargo run --example changes --features cgmes3 -- <base-dir> <target-dir> [PROFILE]
 //! ```
 //!
-//! IEC 61970-552 defines `dm:DifferenceModel` as the incremental form of exchange: the
-//! statements to retract, then the statements to assert. Reading one, applying one and
-//! writing one imply a fourth operation — **producing** one — which is what an EMS does
-//! every time it publishes an update.
-//!
-//! The property worth having is checked here rather than asserted: applying the computed
-//! change set to the base reproduces the target, every value present and none left over.
+//! IEC 61970-552's `dm:DifferenceModel` holds the descriptions to retract and those to
+//! assert. Applying the computed change set to the base must reproduce the target.
 
 use cim_kit::cgmes3::SCHEMA;
 use cim_kit::diff::DiffOptions;
@@ -38,33 +33,23 @@ fn main() -> cim_kit::Result<()> {
         options = options.profiles(p.mask());
     }
 
-    let change = base.difference_to(&target, &options);
+    let change = base.difference_to(&target, &options)?;
     eprintln!(
-        "{} added, {} removed, {} changed — {} statement(s) to retract, {} to assert",
+        "{} added, {} removed, {} changed — {} description(s) to retract, {} to assert",
         change.added,
         change.removed,
         change.changed,
         change.model.reverse.len(),
         change.model.forward.len()
     );
-    // Two things a statement-level difference cannot say — an object can only be emptied,
-    // not deleted, and a compound has no statement form — are reported, not papered over.
-    for d in change.report.iter().take(5) {
-        eprintln!("  {d}");
-    }
-
     // Apply it to a fresh copy of the base and check we arrive at the target.
     let mut replayed = Dataset::load_dir(SCHEMA, base_dir)?;
-    let applied = replayed.apply_difference(&change.model);
+    let applied = replayed.apply_difference(&change.model)?;
     eprintln!("applied with {} finding(s)", applied.len());
     if options.profiles == 0 {
         // Only a whole-model change set is expected to reproduce the whole target.
-        replayed.prune_empty();
-        let remaining = replayed.difference_to(&target, &DiffOptions::default());
-        eprintln!(
-            "after applying, {} statement(s) still separate base from target",
-            remaining.model.reverse.len() + remaining.model.forward.len()
-        );
+        assert_eq!(replayed.content_id(), target.content_id());
+        eprintln!("applied to the base, the change set gives the target");
     }
 
     cim_kit::writer::write_difference(

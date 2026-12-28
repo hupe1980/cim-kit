@@ -16,8 +16,8 @@ use quick_xml::events::{BytesStart, Event};
 use crate::dataset::{Dataset, ObjectId};
 use crate::error::{Diagnostic, Error, Report, Result, Rule};
 use crate::header::{
-    DM_NS, DifferenceModel, HeaderProperty, MD_NS, ModelHeader, ModelKind, QualifiedName,
-    Statement, StatementValue,
+    DM_NS, Description, DifferenceModel, HeaderProperty, MD_NS, ModelHeader, ModelKind,
+    QualifiedName, Statement, StatementValue,
 };
 use crate::mrid::Mrid;
 use crate::object::{Compound, Object};
@@ -368,17 +368,30 @@ pub fn sniff<R: BufRead>(input: R) -> Result<Option<&'static Schema>> {
     }
 }
 
-/// Read a difference model document, bounded by `options` like any instance file.
+/// Read a difference model document, bounded by `options` like any instance file, and what
+/// the reader had to say about it.
+///
+/// # Errors
+///
+/// Those of [`read_into`]; a document that is no `dm:DifferenceModel` is
+/// [`Error::NotCimXml`].
 pub fn read_difference<R: BufRead>(
     schema: &'static Schema,
     input: R,
     source: Option<&str>,
     options: &ReadOptions,
-) -> Result<Option<DifferenceModel>> {
+) -> Result<(DifferenceModel, Report)> {
     let budget = Budget::new(options);
     let mut parser = Parser::new(schema, source, options, false);
-    let outcome = parser.run(budget.meter(input), None);
-    Ok(budget.check(outcome, source)?.difference)
+    let outcome = budget.check(parser.run(budget.meter(input), None), source)?;
+    match outcome.difference {
+        Some(d) => Ok((d, outcome.report)),
+        None => Err(Error::NotCimXml {
+            message: "it holds no dm:DifferenceModel".to_owned(),
+            source: source.map(str::to_owned),
+            position: None,
+        }),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -409,8 +422,10 @@ enum Ctx {
     Compound,
     /// Inside `dm:forwardDifferences` / `dm:reverseDifferences`.
     DiffSet,
-    /// Inside an `rdf:Description` within a difference set.
+    /// Inside an element of a difference set: one object's description.
     DiffSubject,
+    /// Inside a compound value within one.
+    DiffCompound,
     /// Inside an element whose text content is being accumulated.
     ///
     /// Distinct from [`Ctx::Skip`] so a value is the text of its own element only:
@@ -457,9 +472,10 @@ struct State {
     pending: Option<PendingText>,
     /// Profiles to attribute values to, taken from the header once it closes.
     profile_mask: ProfileMask,
-    /// Subject of the statement group being read: identifier, class and whether the
-    /// group introduced it with `rdf:ID`.
-    diff_subject: Option<(Mrid, Option<QualifiedName>, bool)>,
+    /// The description being read inside a difference set.
+    description: Option<Description>,
+    /// Its compounds under construction, innermost last.
+    diff_compounds: Vec<Statement>,
     /// Which statement set of a difference model is being read.
     diff_set: DiffSet,
 }
@@ -480,6 +496,8 @@ struct Staged {
 struct Described {
     start: u64,
     defined: bool,
+    /// Its place in the list of objects this file contributed.
+    entry: usize,
     /// Where each single-valued attribute's kept value was given: the first description's
     /// entries in `State::staged_seen`, then those later descriptions added.
     seen: std::ops::Range<u32>,
@@ -491,6 +509,7 @@ impl Described {
         Described {
             start: s.start,
             defined: s.defined,
+            entry: 0,
             seen: s.seen.clone(),
             more: Vec::new(),
         }
@@ -816,7 +835,8 @@ impl<'a> Parser<'a> {
                         Ctx::Object => self.stage(&mut st),
                         // An empty compound: `<cim:X.y rdf:parseType="Resource"/>`.
                         Ctx::Compound => self.close_compound(&mut st),
-                        Ctx::DiffSubject => st.diff_subject = None,
+                        Ctx::DiffSubject => st.close_description(),
+                        Ctx::DiffCompound => st.close_diff_compound(),
                         // `<md:FullModel rdf:about="…"/>` still declares profiles.
                         Ctx::Header => self.adopt_header(&mut st),
                         _ => {}
@@ -882,7 +902,8 @@ impl<'a> Parser<'a> {
                         }
                         Ctx::Object => self.stage(&mut st),
                         Ctx::Compound => self.close_compound(&mut st),
-                        Ctx::DiffSubject => st.diff_subject = None,
+                        Ctx::DiffSubject => st.close_description(),
+                        Ctx::DiffCompound => st.close_diff_compound(),
                         _ => {}
                     }
                     ctx = stack.pop().unwrap_or(Ctx::Outside);
@@ -1105,21 +1126,24 @@ impl<'a> Parser<'a> {
         ds: &mut Dataset,
     ) {
         let Some(id) = ds.find(s.object.mrid()) else {
-            doc.created.push(Described::new(&s));
+            let mut described = Described::new(&s);
             let mut object = s.object;
-            object.from_file = true;
             object.shrink_for_load();
             let id = ds.insert_new(object);
-            ds.record_source(slot, id);
+            described.entry = ds.record_source(slot, id, s.defined);
+            doc.created.push(described);
             return;
         };
         if let Some(held) = doc.get_mut(id) {
+            if s.defined && !held.defined {
+                ds.introduce(slot, held.entry);
+            }
             self.redescribe(ds, id, held, s, seen);
             return;
         }
-        let described = Described::new(&s);
+        let mut described = Described::new(&s);
+        let introduced = s.defined;
         let mut object = s.object;
-        object.from_file = true;
         object.shrink_for_load();
         if let Some(existing) = ds.get(id) {
             let (incoming, held) = (object.class(), existing.class());
@@ -1141,8 +1165,8 @@ impl<'a> Parser<'a> {
         for c in ds.absorb(id, object) {
             ds.record_conflict(c);
         }
+        described.entry = ds.record_source(slot, id, introduced);
         doc.merged.insert(id.index() as u32, described);
-        ds.record_source(slot, id);
     }
 
     /// Join a second description of an object to the first, reporting what a single
@@ -1325,60 +1349,93 @@ impl<'a> Parser<'a> {
             }
             Ctx::Header => self.open_in_header(e, qname, self_closing, st, pos),
             Ctx::DiffSet => {
-                // The subject is a bare `rdf:Description` or a class element; the latter
-                // matters because a difference may reclassify an object.
-                let about = self.attr(e, RDF_NS, "about")?;
-                let defines = about.is_none();
-                if let Some(raw) = about.or(self.attr(e, RDF_NS, "ID")?) {
-                    let class = self.expand(qname).and_then(|(ns, local)| {
-                        (!(ns == RDF_NS && local == "Description")).then(|| QualifiedName {
-                            ns: ns.to_owned(),
-                            local: local.to_owned(),
-                        })
-                    });
-                    st.diff_subject = Some((Mrid::parse(raw.trim()), class, defines));
-                    return Ok(Ctx::DiffSubject);
-                }
-                Ok(Ctx::Skip)
+                // Any element of an instance file: a class element, or `rdf:Description`
+                // where the type is not part of the change.
+                let id = self.attr(e, RDF_NS, "ID")?;
+                let introduces = id.is_some();
+                let Some(raw) = id.or(self.attr(e, RDF_NS, "about")?) else {
+                    let name = shown(qname);
+                    self.diag(
+                        Diagnostic::error(
+                            Rule::Structure,
+                            format!(
+                                "<{name}> in a difference has neither rdf:ID nor rdf:about; \
+                                 skipped"
+                            ),
+                        ),
+                        pos,
+                    );
+                    return Ok(Ctx::Skip);
+                };
+                let class = self.expand(qname).and_then(|(ns, local)| {
+                    (!(ns == RDF_NS && local == "Description")).then(|| QualifiedName {
+                        ns: ns.to_owned(),
+                        local: local.to_owned(),
+                    })
+                });
+                st.description = Some(Description {
+                    subject: Mrid::parse(raw.trim()),
+                    class,
+                    introduces,
+                    statements: Vec::new(),
+                });
+                Ok(Ctx::DiffSubject)
             }
-            Ctx::DiffSubject => {
-                let Some((ns, local)) = self
+            Ctx::DiffSubject | Ctx::DiffCompound => {
+                let Some((ns, name)) = self
                     .expand(qname)
                     .map(|(n, l)| (n.to_owned(), l.to_owned()))
                 else {
-                    return Ok(Ctx::Skip);
-                };
-                let Some((subject, class, defines_subject)) = st.diff_subject.clone() else {
+                    let name = shown(qname);
+                    self.diag(
+                        Diagnostic::warning(
+                            Rule::UnknownAttribute,
+                            format!("property <{name}> is in no namespace, skipped"),
+                        ),
+                        pos,
+                    );
                     return Ok(Ctx::Skip);
                 };
                 if let Some(res) = self.attr(e, RDF_NS, "resource")? {
-                    let res = res.trim().to_owned();
-                    push_statement(
-                        &mut st.difference,
-                        st.diff_set,
-                        Statement {
-                            subject,
-                            class,
-                            defines_subject,
-                            predicate_ns: ns,
-                            predicate: local,
-                            value: StatementValue::Resource(res),
-                        },
-                    );
+                    let res = res.trim();
+                    // The type as a property says what a class element says.
+                    if ctx == Ctx::DiffSubject && ns == RDF_NS && name == "type" {
+                        if let (Some(d), Some((ns, local))) =
+                            (st.description.as_mut(), res.rsplit_once('#'))
+                        {
+                            d.class.get_or_insert_with(|| QualifiedName {
+                                ns: format!("{ns}#"),
+                                local: local.to_owned(),
+                            });
+                        }
+                        return Ok(Ctx::Skip);
+                    }
+                    let value = StatementValue::Resource(res.to_owned());
+                    st.state_that(Statement { ns, name, value });
                     return Ok(Ctx::Skip);
                 }
+                // As for objects, the schema knows a compound where the producer does not
+                // mark it.
+                let compound = self
+                    .attr(e, RDF_NS, "parseType")?
+                    .is_some_and(|t| t == "Resource")
+                    || matches!(self.schema.find_attr(&ns, &name),
+                        Some(a) if matches!(self.schema.attr(a).kind, AttrKind::Compound(_)));
+                if compound {
+                    st.diff_compounds.push(Statement {
+                        ns,
+                        name,
+                        value: StatementValue::Compound(Vec::new()),
+                    });
+                    return Ok(Ctx::DiffCompound);
+                }
                 if self_closing {
+                    let value = StatementValue::Literal(String::new());
+                    st.state_that(Statement { ns, name, value });
                     return Ok(Ctx::Skip);
                 }
                 st.pending = Some(PendingText {
-                    target: TextTarget::Statement {
-                        subject,
-                        class,
-                        defines_subject,
-                        ns,
-                        local,
-                        set: st.diff_set,
-                    },
+                    target: TextTarget::Statement { ns, name },
                     text: String::new(),
                     start: pos,
                 });
@@ -1628,11 +1685,11 @@ impl<'a> Parser<'a> {
             });
         }
         if self_closing {
-            // An empty element means an empty string value.
-            if matches!(def.kind, AttrKind::Primitive(Primitive::String)) {
-                return Ok(Prop::Value(attr, Value::Text("".into())));
-            }
-            return Ok(Prop::Skip);
+            // The same as `<x></x>`: an empty string, and no other type's value.
+            return Ok(match self.parse_text(attr, "", owner, pos) {
+                Some(v) => Prop::Value(attr, v),
+                None => Prop::Skip,
+            });
         }
         Ok(Prop::Text(attr))
     }
@@ -1653,10 +1710,10 @@ impl<'a> Parser<'a> {
             let raw = raw.trim();
             let m = Mrid::parse(raw);
             // `rdf:ID` is an XML `NCName` (hence 552's leading underscore). One that is
-            // not gets written back conforming, which is a repair (D18).
+            // not gets written back conforming, which is a repair.
             let unwritable_id = name == "rdf:ID" && !crate::xml::is_ncname(raw);
             // The form report is opt-in; a repair changes the output, so it is always
-            // reported (D56).
+            // reported.
             if unwritable_id || (self.options.report_non_conforming_mrids && !m.is_conforming()) {
                 let complaint = if unwritable_id {
                     format!(
@@ -1792,27 +1849,21 @@ impl<'a> Parser<'a> {
                 }
             }
             TextTarget::Header { prefix, ns, local } => {
-                apply_header_text(&mut st.header, &prefix, &ns, &local, p.text);
+                if apply_header_text(&mut st.header, &prefix, &ns, &local, p.text) {
+                    self.diag(
+                        Diagnostic::warning(
+                            Rule::MalformedHeader,
+                            format!("header gives {local} twice; the later is kept"),
+                        ),
+                        pos,
+                    );
+                }
             }
-            TextTarget::Statement {
-                subject,
-                class,
-                defines_subject,
+            TextTarget::Statement { ns, name } => st.state_that(Statement {
                 ns,
-                local,
-                set,
-            } => push_statement(
-                &mut st.difference,
-                set,
-                Statement {
-                    subject,
-                    class,
-                    defines_subject,
-                    predicate_ns: ns,
-                    predicate: local,
-                    value: StatementValue::Literal(p.text),
-                },
-            ),
+                name,
+                value: StatementValue::Literal(p.text),
+            }),
         }
     }
 
@@ -1821,9 +1872,25 @@ impl<'a> Parser<'a> {
         let prim = match def.kind {
             AttrKind::Primitive(prim) => prim,
             AttrKind::Datatype(dt) => self.schema.datatype(dt).value,
-            // An enumeration, association or compound written as text is malformed; keep
-            // the text so nothing is silently lost.
             AttrKind::Enumeration(_) | AttrKind::Association { .. } | AttrKind::Compound(_) => {
+                // Kept, so that nothing is lost; `validate` reports the stored text too.
+                let kept = if text.trim().is_empty() {
+                    "it is empty; skipped"
+                } else {
+                    "it is text; kept as text"
+                };
+                self.diag(
+                    Diagnostic::error(
+                        Rule::InvalidValue,
+                        format!("{} takes an rdf:resource, but {kept}", def.name),
+                    )
+                    .with_attribute(def.name)
+                    .with_object(owner.clone()),
+                    pos,
+                );
+                if text.trim().is_empty() {
+                    return None;
+                }
                 Primitive::String
             }
         };
@@ -1888,14 +1955,16 @@ impl<'a> Parser<'a> {
         self.cache.clear();
     }
 
-    /// Refuse an attribute whose prefix is not in scope, noting where the `rdf:` values
+    /// Refuse an attribute given twice or whose prefix is not in scope, noting where the `rdf:` values
     /// the reader asks for are on the way.
     #[inline]
     fn check_attribute_prefixes(&self, e: &BytesStart<'_>, qname: &str) -> Result<()> {
         let tag: &str = e;
         let mut spans = [(0, 0); 3];
+        let mut count = 0;
         for attr in e.attributes().with_checks(false) {
             let attr = attr?;
+            count += 1;
             let key = attr.key.as_ref();
             let Some((prefix, local)) = key.split_once(':') else {
                 continue;
@@ -1906,16 +1975,20 @@ impl<'a> Parser<'a> {
             match self.namespace(prefix) {
                 Some(RDF_NS) => {
                     if let (Some(i), Cow::Borrowed(value)) = (rdf_slot(local), &attr.value) {
-                        // The first occurrence, as a lookup by name would find.
-                        if spans[i] == (0, 0) {
-                            let at = value.as_ptr() as usize - tag.as_ptr() as usize;
-                            spans[i] = (at as u32, (at + value.len()) as u32 + 1);
+                        if spans[i] != (0, 0) {
+                            return Err(repeated_attribute(key, qname));
                         }
+                        let at = value.as_ptr() as usize - tag.as_ptr() as usize;
+                        spans[i] = (at as u32, (at + value.len()) as u32 + 1);
                     }
                 }
                 Some(_) => {}
                 None => return Err(unbound_prefix(prefix, key, qname)),
             }
+        }
+        // Nearly every element has one attribute or none.
+        if count > 1 {
+            check_repeats(e, qname)?;
         }
         self.rdf_spans.set(spans);
         Ok(())
@@ -2106,6 +2179,28 @@ fn rdf_slot(local: &str) -> Option<usize> {
     }
 }
 
+/// Refuse an element that gives one attribute twice (XML 1.0, "Unique Att Spec").
+fn check_repeats(e: &BytesStart<'_>, qname: &str) -> Result<()> {
+    let mut keys = Vec::new();
+    for attr in e.attributes().with_checks(false) {
+        keys.push(attr?.key.into_inner());
+    }
+    keys.sort_unstable();
+    match keys.windows(2).find(|w| w[0] == w[1]) {
+        Some(w) => Err(repeated_attribute(w[0], qname)),
+        None => Ok(()),
+    }
+}
+
+#[cold]
+fn repeated_attribute(name: &str, element: &str) -> Error {
+    Error::xml(format!(
+        "attribute {} is given twice on <{}>",
+        shown(name),
+        shown(element)
+    ))
+}
+
 #[cold]
 fn unbound_prefix(prefix: &str, name: &str, element: &str) -> Error {
     let what = if name == element {
@@ -2210,30 +2305,34 @@ fn apply_header_resource(
     }
 }
 
-/// A header property given as element text.
+/// A header property given as element text. Returns whether it replaced an earlier one.
 fn apply_header_text(
     header: &mut Option<ModelHeader>,
     prefix: &str,
     ns: &str,
     local: &str,
     text: String,
-) {
-    let Some(h) = header.as_mut() else { return };
-    if ns != MD_NS {
-        h.extra.push(HeaderProperty::text(prefix, ns, local, text));
-        return;
-    }
-    match local {
-        "Model.created" => h.created = Some(text),
-        "Model.scenarioTime" => h.scenario_time = Some(text),
-        "Model.description" => h.description = Some(text),
-        "Model.version" => h.version = Some(text),
-        "Model.modelingAuthoritySet" => h.modeling_authority_set = Some(text),
-        "Model.profile" => h.profiles.push(text),
-        "Model.DependentOn" => h.dependent_on.push(Mrid::parse(&text)),
-        "Model.Supersedes" => h.supersedes.push(Mrid::parse(&text)),
-        _ => h.extra.push(HeaderProperty::text(prefix, ns, local, text)),
-    }
+) -> bool {
+    let Some(h) = header.as_mut() else {
+        return false;
+    };
+    let single = match (ns, local) {
+        (MD_NS, "Model.created") => &mut h.created,
+        (MD_NS, "Model.scenarioTime") => &mut h.scenario_time,
+        (MD_NS, "Model.description") => &mut h.description,
+        (MD_NS, "Model.version") => &mut h.version,
+        (MD_NS, "Model.modelingAuthoritySet") => &mut h.modeling_authority_set,
+        _ => {
+            match (ns, local) {
+                (MD_NS, "Model.profile") => h.profiles.push(text),
+                (MD_NS, "Model.DependentOn") => h.dependent_on.push(Mrid::parse(&text)),
+                (MD_NS, "Model.Supersedes") => h.supersedes.push(Mrid::parse(&text)),
+                _ => h.extra.push(HeaderProperty::text(prefix, ns, local, text)),
+            }
+            return false;
+        }
+    };
+    single.replace(text).is_some()
 }
 
 /// The three statement sets of a `dm:DifferenceModel`.
@@ -2245,12 +2344,38 @@ enum DiffSet {
     Forward,
 }
 
-fn push_statement(difference: &mut Option<DifferenceModel>, set: DiffSet, s: Statement) {
-    let d = difference.get_or_insert_with(DifferenceModel::default);
-    match set {
-        DiffSet::Preconditions => d.preconditions.push(s),
-        DiffSet::Reverse => d.reverse.push(s),
-        DiffSet::Forward => d.forward.push(s),
+impl State {
+    /// Add a statement to the innermost thing a difference is describing.
+    fn state_that(&mut self, s: Statement) {
+        let into = match self.diff_compounds.last_mut() {
+            Some(Statement {
+                value: StatementValue::Compound(fields),
+                ..
+            }) => fields,
+            _ => match self.description.as_mut() {
+                Some(d) => &mut d.statements,
+                None => return,
+            },
+        };
+        into.push(s);
+    }
+
+    fn close_diff_compound(&mut self) {
+        if let Some(s) = self.diff_compounds.pop() {
+            self.state_that(s);
+        }
+    }
+
+    fn close_description(&mut self) {
+        let Some(done) = self.description.take() else {
+            return;
+        };
+        let d = self.difference.get_or_insert_default();
+        match self.diff_set {
+            DiffSet::Preconditions => d.preconditions.push(done),
+            DiffSet::Reverse => d.reverse.push(done),
+            DiffSet::Forward => d.forward.push(done),
+        }
     }
 }
 
@@ -2272,13 +2397,6 @@ enum TextTarget {
         ns: String,
         local: String,
     },
-    /// A difference-model statement.
-    Statement {
-        subject: Mrid,
-        class: Option<QualifiedName>,
-        defines_subject: bool,
-        ns: String,
-        local: String,
-        set: DiffSet,
-    },
+    /// A property in a difference set.
+    Statement { ns: String, name: String },
 }

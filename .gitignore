@@ -25,23 +25,17 @@ target
 /fuzz/corpus/
 /fuzz/artifacts/
 
-# Internal architecture notes, deliberately not tracked. `tests/concepts.rs` guards
-# them and skips when the directory is absent, which is what CI sees. Its
-# `references/` subdirectory is the published standards material those notes cite,
-# fetched by `cargo xtask fetch-specs` and never vendored.
+# Internal architecture notes; `tests/concepts.rs` checks them where present. Its
+# `references/` holds the standards material `cargo xtask fetch-specs` downloads.
 /concepts/
-# Its predecessor: a single unlinked, unchecked design document, removed because 86%
-# of it duplicated the site, the README and the rustdoc. Kept ignored so it cannot
-# come back by accident.
-CONCEPT.md
 
-# This project's own feature specifications, and the Spec Kit machinery that produces them: one
-# `specs/NNN-slug/` per ROADMAP item, `.specify/memory/constitution.md`, the threatspec extension
-# and the `/speckit-*` skills. Same rule as `concepts/` — internal, and the published tree never
-# cites a path into them. Matching eebus, sepa, ocpp-kit and openadr.
+# Internal feature specifications and the Spec Kit machinery that produces them.
 /specs/
 /.specify/
 /.claude/
+
+# Bills of materials, generated per release
+*.cdx.json
 
 # Zola build output
 /site/public/

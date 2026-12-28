@@ -1,11 +1,57 @@
 {% extends "base.html" %}
 
+{% block structured_data %}
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "name": "cim-kit",
+      "url": "{{ config.base_url | safe }}/",
+      "inLanguage": "en"
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "name": "cim-kit",
+      "description": {{ config.description | json_encode | safe }},
+      "url": "{{ config.base_url | safe }}/",
+      "codeRepository": "{{ config.extra.repository }}",
+      "programmingLanguage": "Rust",
+      "license": ["https://spdx.org/licenses/MIT", "https://spdx.org/licenses/Apache-2.0"],
+      "author": { "@type": "Person", "name": {{ config.author | json_encode | safe }} },
+      "keywords": {{ config.extra.keywords | json_encode | safe }}
+    },
+    {
+      "@type": "SoftwareApplication",
+      "name": "cim",
+      "description": "Command line to inspect, validate, export, convert and compare CGMES model sets.",
+      "url": "{{ get_url(path='@/docs/cli.md') | safe }}",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Linux, macOS, Windows",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" }
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {%- for item in section.extra.faq %}
+        {
+          "@type": "Question",
+          "name": {{ item.q | json_encode | safe }},
+          "acceptedAnswer": { "@type": "Answer", "text": {{ item.a | markdown(inline=true) | json_encode | safe }} }
+        }{% if not loop.last %},{% endif %}
+        {%- endfor %}
+      ]
+    }
+  ]
+}
+{% endblock %}
+
 {% block content %}
 <section class="hero">
   <div class="wrap">
     <div>
       <span class="eyebrow">IEC 61970 · CGMES 3.0 &amp; 2.4.15</span>
-      <h1>Grid models that survive the round trip.</h1>
+      <h1>CIM/CGMES grid models in Rust that survive the round trip.</h1>
       <p class="lede">
         <strong>cim-kit</strong> reads, navigates, validates and writes CIM/CGMES power-system
         models in Rust — and writes them back <strong>file for file, object for object, in the
@@ -17,7 +63,7 @@
       </div>
       <div class="stats">
         <div><b>523,842</b><span>objects read, zero errors</span></div>
-        <div><b>343 MiB/s</b><span>streaming CIM/XML read</span></div>
+        <div><b>249 MiB/s</b><span>streaming CIM/XML read</span></div>
         <div><b>1</b><span>mandatory dependency</span></div>
       </div>
     </div>
@@ -26,5 +72,18 @@
 
 <div class="landing">
 {{ section.content | safe }}
+<section class="band">
+<div class="wrap">
+<h2 id="faq">Questions and answers</h2>
+<div class="grid">
+{%- for item in section.extra.faq %}
+<div class="card">
+<h3>{{ item.q }}</h3>
+<p>{{ item.a | markdown(inline=true) | safe }}</p>
+</div>
+{%- endfor %}
+</div>
+</div>
+</section>
 </div>
 {% endblock %}

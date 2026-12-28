@@ -1,9 +1,7 @@
 //! Read, write and validation throughput.
 //!
-//! Measured on synthetic models rather than the ENTSO-E corpus so the numbers are
-//! reproducible on any machine and CI does not need the standards artifacts. When the
-//! corpus *is* present, the largest published model is measured too — that is the number
-//! worth quoting, since synthetic data cannot reproduce real attribute distributions.
+//! Measured on synthetic models, so it runs anywhere, and on the largest published ENTSO-E
+//! model when the corpus is present.
 //!
 //! Run with `cargo bench -p cim-kit`.
 
@@ -185,13 +183,8 @@ fn bench_corpus() {
     let root = workspace
         .join("concepts/references/test-models/cas-3.0.3")
         .join("CGMES_ConformityAssessmentScheme_TestConfigurations_v3-0-3/v3.0/RealGrid");
-    // A corpus that is *present* but does not hold the model this benchmark names is a
-    // different thing from a corpus that is absent, and only the first is a skip. The
-    // second means a path drifted — the configuration directory carries its CAS version,
-    // and those are renamed between releases — and the honest outcome is a failure, not a
-    // line of output nobody reads. Without this the CI job that fetches the corpus would
-    // go on passing while measuring nothing, and the throughput figures in the README
-    // would quietly stop being measured at all.
+    // An absent corpus is a skip. A corpus without this model means a path drifted, and is a
+    // failure: otherwise CI would pass while measuring nothing.
     assert!(
         root.is_dir(),
         "the standards corpus is present but RealGrid is not at {}.\n\
@@ -328,7 +321,9 @@ fn bench_corpus() {
     // the honest best case for the output, which is what an incremental exchange between
     // two nearly identical states looks like in practice.
     measure("diff (no change)", bytes, ds.len(), || {
-        let d = ds.difference_to(&ds, &cim_kit::diff::DiffOptions::default());
+        let d = ds
+            .difference_to(&ds, &cim_kit::diff::DiffOptions::default())
+            .unwrap();
         black_box(d.model.forward.len() + d.model.reverse.len());
     })
     .report();

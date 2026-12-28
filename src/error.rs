@@ -6,8 +6,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// A hard failure: the operation could not be completed.
 ///
-/// Problems that leave the data usable (an unknown class, an unresolved reference in
-/// lenient mode) are [`Diagnostic`]s instead.
+/// Problems that leave the data usable (an unknown class, an unresolved reference) are [`Diagnostic`]s instead.
 ///
 /// `#[non_exhaustive]`: match with a wildcard arm.
 #[derive(Debug)]
@@ -43,13 +42,10 @@ pub enum Error {
         source: Option<String>,
         position: Option<u64>,
     },
-    /// A reference could not be resolved and the link policy is strict.
-    DanglingReference {
-        object: String,
-        attribute: &'static str,
-        target: String,
-        /// Total number of unresolved references found.
-        total: usize,
+    /// A change set was not applied, and the dataset is unchanged: the model it supersedes
+    /// is not the one loaded, or one of its preconditions does not hold.
+    NotApplicable {
+        reason: String,
     },
     /// Two models built from different CIM vintages cannot be combined.
     ///
@@ -203,17 +199,7 @@ impl fmt::Display for Error {
                 }
                 f.write_str("; was the transfer interrupted?")
             }
-            Error::DanglingReference {
-                object,
-                attribute,
-                target,
-                total,
-            } => write!(
-                f,
-                "unresolved reference {object}.{attribute} -> {target} \
-                 ({total} unresolved in total); load the missing profile or \
-                 use LinkPolicy::Lenient"
-            ),
+            Error::NotApplicable { reason } => write!(f, "change set not applied: {reason}"),
             Error::SchemaMismatch { left, right } => write!(
                 f,
                 "cannot combine a {left} model with a {right} one: class and attribute \
@@ -324,6 +310,7 @@ impl fmt::Display for Severity {
 macro_rules! rules {
     ($($(#[$doc:meta])* $name:ident => $code:literal,)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+        #[non_exhaustive]
         pub enum Rule {
             $($(#[$doc])* $name,)*
         }
@@ -373,8 +360,7 @@ rules! {
     Deprecated => "CIM0012",
     /// The file header is missing or incomplete.
     MalformedHeader => "CIM0013",
-    /// A header declares a dependency that was not loaded; or a change set's base or
-    /// precondition is not satisfied, and it was not applied.
+    /// A header depends on a model that is not loaded, nor superseded by one that is.
     UnsatisfiedDependency => "CIM0014",
     /// A structural problem in the document that did not prevent reading.
     Structure => "CIM0015",
@@ -429,6 +415,7 @@ impl fmt::Display for Rule {
 /// The object and attribute fields hold the identifier and the schema's name, not
 /// rendered text, so callers can group or look up findings without parsing messages.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Diagnostic {
     pub severity: Severity,
     pub rule: Rule,

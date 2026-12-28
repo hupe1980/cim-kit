@@ -6,6 +6,80 @@ is [SemVer][semver]; before 1.0 the **minor** version is the breaking one.
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/
 
+## [0.7.0] — 2026-12-28
+
+### Changed
+
+- **Breaking: a change set is a list of descriptions.** `DifferenceModel::{reverse, forward,
+  preconditions}` hold `Description { subject, class, introduces, statements }`, and a
+  `Statement` is `{ ns, name, value }`; `StatementValue` gains `Compound`. Deleted objects,
+  changed compounds, childless objects and empty properties are part of a change set; 0.6.0
+  left them out.
+- **Breaking: applying a change set deletes objects** whose type only the reverse set names,
+  for the profiles of the change set and of the files it supersedes.
+  `Dataset::prune_empty` is removed.
+- **Breaking: the files a change set supersedes take its identifier** and name the old one in
+  `Model.Supersedes` (IEC 61970-552 §5.3), so change sets can be applied in sequence.
+- **Breaking:** `Dataset::apply_difference` returns `Result<Report>`. A change set for another
+  model is `Error::NotApplicable`, not a `CIM0014` finding.
+- **Breaking:** `Dataset::difference_to` returns `Result<DiffReport>` (two vintages are an
+  error), and `DiffReport` has no `report`: a change set holds every change.
+- **Breaking:** `reader::read_difference` returns `Result<(DifferenceModel, Report)>`; a
+  document without a difference model is an error, not `None`.
+- **Breaking: loading in one call fails when any file does.** `Dataset::{open, load,
+  load_dir}` dropped unreadable files without a word. `load_files` still reads the rest and
+  lists what failed. A path that does not exist is an error; `instance_files` returns
+  `Result`.
+- **Breaking:** `save_all_profiles` and `save_zip` return a `SaveReport`, which moved from
+  `load` to `save`.
+- **Breaking: saving writes each value to the file of its profile**, also when that file did
+  not hold the object, and each file gets back the `rdf:ID` or `rdf:about` it used.
+- **Breaking:** a class is written as itself in a file whose profile introduces it. 0.6.0
+  wrote an `ACLineSegment` without a mandatory value as `cim:Equipment`.
+- **Breaking:** an integer attribute with `1.5`, `NaN` or a number out of range is `CIM0003`.
+  0.6.0 truncated it.
+- **Breaking:** content identifiers change: `0` and `-0` are one value, `NaN` equals itself,
+  and a value given twice counts once.
+- **Breaking:** an attribute repeated on one element is `Error::Xml`.
+- **Breaking:** RDF names an object with an absolute-IRI identifier by that IRI, not by a
+  blank node.
+- **Breaking:** `Rule`, `Diagnostic`, `Syntax`, `LoadReport`, `SaveReport` and `DiffReport` are
+  `#[non_exhaustive]`.
+- **Breaking:** `ValidateOptions::max_diagnostics = 0` means no limit, as it does for reading.
+- **Breaking:** `Dataset::record_source` takes whether the file introduced the object.
+- `quick-xml` is updated to 0.43.
+- `cim diff` and `cim apply` exit with 2 and write nothing when an input cannot be read whole
+  or a change set does not apply.
+
+### Added
+
+- `cim info --json` and `cim validate --json`.
+- `Dataset` is `Clone`; `Rule` is in the prelude; `ModelHeader::profile_mask`,
+  `Schema::home_profiles`, `SaveReport::is_complete`.
+- Releases carry a CycloneDX bill of materials per binary and a build attestation, and the
+  binaries embed their dependency list (`cargo audit bin`).
+- `SECURITY.md`.
+
+### Removed
+
+- **Breaking:** items another item covers: `LinkPolicy`, `with_link_policy`, `check_links` and
+  `Error::DanglingReference` (use `dangling_references` or `validate`), `load::write_to`
+  (`writer::write`), `validate::is_conforming` (`Report::has_errors`),
+  `view::{iter_view, iter_view_ids, view_by_mrid}` (`Dataset::{view, view_by_mrid}`),
+  `Dataset::set_header`.
+
+### Fixed
+
+- A number with 16 or 17 significant digits that binary floating point cannot hold keeps its
+  spelling: `9007199254740993` was written back as `9007199254740992`.
+- A change set naming an object by a base class of its own no longer strips the object's
+  attributes.
+- A change set limited to one profile declares and supersedes that profile's model only.
+- Saving after a removal no longer counts removed objects as unwritten.
+- Output names that differ only in case no longer overwrite each other on macOS and Windows.
+- The repository's development tasks use a TLS stack without known advisories (`rustls`,
+  `rustls-webpki`). The published crate does not depend on it.
+
 ## [0.6.0] — 2026-11-29
 
 ### Changed
@@ -168,6 +242,7 @@ Breaking:
 First release: CGMES 3.0 and 2.4.15 from the published RDFS; CIM/XML reader and writer;
 profile-aware validation; typed RDF export; difference models; the `cim` command line.
 
+[0.7.0]: https://github.com/hupe1980/cim-kit/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/hupe1980/cim-kit/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/hupe1980/cim-kit/compare/v0.4.1...v0.5.1
 [0.4.1]: https://github.com/hupe1980/cim-kit/compare/v0.4.0...v0.4.1

@@ -4,19 +4,10 @@
 //! cargo run --example build_model --features cgmes3
 //! ```
 //!
-//! Everything else in this repository reads a model somebody else produced. This is the
-//! other direction, and it has two subtleties worth showing.
+//! IEC 61970-552 requires an `md:FullModel` identifier. The writer derives it from
+//! [`Dataset::content_id`], so an unchanged model exports identically.
 //!
-//! A model built in memory has no `md:FullModel` identifier, and IEC 61970-552 requires
-//! one. A random UUID would make every export of an unchanged model a different document;
-//! [`Dataset::content_id`] derives one from what the model *contains*, so an unchanged
-//! model exports identically and a changed one does not.
-//!
-//! And an instance file may only name a class whose mandatory attributes the data actually
-//! supplies — otherwise the document claims more than the model supports. Leave `bch` off
-//! the line below and the writer emits `<cim:Equipment>` rather than `<cim:ACLineSegment>`,
-//! which is the same rule that makes published Steady State Hypothesis files write
-//! `<cim:Equipment>` for a breaker.
+//! An instance file names a class only when the data supplies its mandatory attributes.
 
 use cim_kit::cgmes3::{SCHEMA, attributes as attrs, classes};
 use cim_kit::prelude::*;

@@ -14,7 +14,7 @@
 //! closed pipe (`cim info big-model/ | head`).
 
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cim_kit::VINTAGES;
@@ -53,12 +53,14 @@ options:
                     report an object described twice in one file (CIM0005)
   --max-input SIZE  stop reading after SIZE bytes, archives counted decompressed
                     (default 8GiB; e.g. 512MB, 16GiB, unlimited)
-  --limit N         how many findings to list (default 20; 0 for all)
+  --limit N         how many findings to list (default 20, all with --json; 0 for all)
+  --json            `info` and `validate` print one JSON document
   -q, --quiet       less chatter
   -h, --help        this text
   -V, --version     the version of this binary
 
-exit status: 0 clean, 1 the model has errors, 2 the command was wrong.
+exit status: 0 clean, 1 the model has errors, 2 the command could not be carried out.
+`diff` and `apply` need every input whole: they stop at the first unreadable file.
 ";
 
 fn main() -> ExitCode {
@@ -140,15 +142,78 @@ fn schema_command(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
 fn info(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     let schema = args.schema()?;
     let (ds, report) = args.load(schema)?;
+    let mut all = report;
+    all.extend(ds.validate());
+
+    let files: Vec<(&cim_kit::ModelHeader, Vec<&str>)> = ds
+        .headers()
+        .iter()
+        .map(|h| {
+            let known = h
+                .profiles
+                .iter()
+                .filter_map(|iri| schema.profile_by_iri(iri));
+            (h, known.map(|p| schema.profile(p).keyword).collect())
+        })
+        .collect();
+    let values: usize = ds.iter().map(|(_, o)| o.len()).sum();
+    let mut coverage = cim_kit::validate::profile_coverage(&ds);
+    coverage.retain(|c| c.objects > 0);
+    // Looked up by local name, so this works on either vintage's namespace.
+    let classes: Vec<(&str, usize)> = [
+        "Substation",
+        "ACLineSegment",
+        "PowerTransformer",
+        "SynchronousMachine",
+        "EnergyConsumer",
+        "Terminal",
+    ]
+    .into_iter()
+    .filter_map(|name| Some((name, ds.count_class(schema.class_by_name(name)?))))
+    .collect();
+
+    if args.json {
+        let files = files.iter().map(|(h, profiles)| {
+            json::object([
+                ("source", json::text(h.source.as_deref())),
+                (
+                    "id",
+                    json::text(h.id.as_ref().map(|m| m.canonical()).as_deref()),
+                ),
+                (
+                    "profiles",
+                    json::array(profiles.iter().map(|p| json::text(Some(p)))),
+                ),
+                ("scenario_time", json::text(h.scenario_time.as_deref())),
+                ("created", json::text(h.created.as_deref())),
+            ])
+        });
+        let profiles = coverage.iter().map(|c| {
+            json::object([
+                ("profile", json::text(Some(c.keyword))),
+                ("objects", c.objects.to_string()),
+                ("values", c.attributes.to_string()),
+            ])
+        });
+        let mut fields = vec![
+            ("vintage", json::text(Some(schema.vintage))),
+            ("content_id", json::text(Some(&ds.content_id().canonical()))),
+            ("objects", ds.len().to_string()),
+            ("values", values.to_string()),
+            ("files", json::array(files)),
+            (
+                "classes",
+                json::object(classes.iter().map(|(n, c)| (*n, c.to_string()))),
+            ),
+            ("profiles", json::array(profiles)),
+        ];
+        fields.extend(findings_json(&all, args.limit.unwrap_or(0)));
+        writeln!(out, "{}", json::object(fields))?;
+        return Ok(exit_on_errors(&all));
+    }
 
     writeln!(out, "== files ==")?;
-    for h in ds.headers() {
-        let profiles: Vec<&str> = h
-            .profiles
-            .iter()
-            .filter_map(|iri| schema.profile_by_iri(iri))
-            .map(|p| schema.profile(p).keyword)
-            .collect();
+    for (h, profiles) in &files {
         let profiles = match profiles.is_empty() {
             true => "(no profile)".to_owned(),
             false => profiles.join("+"),
@@ -163,59 +228,54 @@ fn info(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
 
     writeln!(out, "\n== model ==")?;
     writeln!(out, "  {:<20} {}", "objects", ds.len())?;
-    writeln!(
-        out,
-        "  {:<20} {}",
-        "values",
-        ds.iter().map(|(_, o)| o.len()).sum::<usize>()
-    )?;
-    // Looked up by local name, so this works on either vintage's namespace.
-    for name in [
-        "Substation",
-        "ACLineSegment",
-        "PowerTransformer",
-        "SynchronousMachine",
-        "EnergyConsumer",
-        "Terminal",
-    ] {
-        if let Some(class) = schema.class_by_name(name) {
-            writeln!(out, "  {name:<20} {}", ds.count_class(class))?;
-        }
+    writeln!(out, "  {:<20} {values}", "values")?;
+    for (name, n) in classes {
+        writeln!(out, "  {name:<20} {n}")?;
     }
 
     writeln!(out, "\n== profile coverage ==")?;
-    for cov in cim_kit::validate::profile_coverage(&ds) {
-        if cov.objects == 0 {
-            continue;
-        }
+    for c in coverage {
         writeln!(
             out,
             "  {:<6} {:>8} objects {:>10} values",
-            cov.keyword, cov.objects, cov.attributes
+            c.keyword, c.objects, c.attributes
         )?;
     }
-
-    let mut all = report;
-    all.extend(ds.validate());
-    print_report(out, &all, args.limit, "diagnostics")?;
+    print_report(out, &all, args.limit(), "diagnostics")?;
     Ok(exit_on_errors(&all))
 }
 
 fn validate(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     let schema = args.schema()?;
+    let wanted = match &args.rule {
+        None => None,
+        Some(code) => Some(
+            *cim_kit::Rule::ALL
+                .iter()
+                .find(|r| r.code().eq_ignore_ascii_case(code))
+                .ok_or_else(|| {
+                    let known: Vec<&str> = cim_kit::Rule::ALL.iter().map(|r| r.code()).collect();
+                    format!("no rule {code:?}; the codes are {}", known.join(", "))
+                })?,
+        ),
+    };
     let (ds, report) = args.load(schema)?;
     let mut all = report;
     all.extend(ds.validate_with(&cim_kit::ValidateOptions::thorough()));
-
-    if let Some(code) = &args.rule {
-        let wanted = *cim_kit::Rule::ALL
-            .iter()
-            .find(|r| r.code().eq_ignore_ascii_case(code))
-            .ok_or_else(|| format!("no such rule {code:?}; `cim validate` lists the codes"))?;
+    if let Some(wanted) = wanted {
         all.diagnostics.retain(|d| d.rule == wanted);
     }
 
-    print_report(out, &all, args.limit, "findings")?;
+    if args.json {
+        let mut fields = vec![
+            ("vintage", json::text(Some(schema.vintage))),
+            ("objects", ds.len().to_string()),
+        ];
+        fields.extend(findings_json(&all, args.limit.unwrap_or(0)));
+        writeln!(out, "{}", json::object(fields))?;
+    } else {
+        print_report(out, &all, args.limit(), "findings")?;
+    }
     Ok(exit_on_errors(&all))
 }
 
@@ -243,10 +303,7 @@ fn export(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
         let written = ds
             .save_all_profiles(&dir, &stem)
             .map_err(|e| format!("writing to {}: {e}", dir.display()))?;
-        saved = cim_kit::SaveReport {
-            written,
-            ..Default::default()
-        };
+        saved = written;
     }
 
     // `--quiet` suppresses the file list, as in `rdf`; skipped files still go to stderr.
@@ -339,22 +396,25 @@ fn diff(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
                 .into());
         }
     };
-    let before = load_one(schema, base, args)?;
-    let after = load_one(schema, target, args)?;
+    let load = |input: &PathBuf| args.load_whole(schema, std::slice::from_ref(input));
+    let ((before, _), (after, _)) = (load(base)?, load(target)?);
 
     let mut options = cim_kit::DiffOptions::default();
     if !args.profile.is_empty() {
         options = options.profiles(args.profile_mask(schema)?);
     }
-    let change = before.difference_to(&after, &options);
+    let change = before
+        .difference_to(&after, &options)
+        .map_err(|e| e.to_string())?;
+    let said = |set: &[cim_kit::Description]| set.iter().map(|d| d.len()).sum::<usize>();
     let _ = writeln!(
         io::stderr(),
         "{} added, {} removed, {} changed — {} statements to retract, {} to assert",
         change.added,
         change.removed,
         change.changed,
-        change.model.reverse.len(),
-        change.model.forward.len()
+        said(&change.model.reverse),
+        said(&change.model.forward)
     );
 
     match &args.out {
@@ -376,17 +436,6 @@ fn diff(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
                 .map_err(|e| e.to_string())?
         }
     }
-    // Without `--out`, stdout is the document, so the report must go to stderr.
-    if !change.report.is_empty() {
-        let label = "not expressible as statements";
-        match &args.out {
-            Some(_) => print_report(out, &change.report, args.limit, label)?,
-            None => {
-                let mut err = io::stderr();
-                let _ = print_report(&mut err, &change.report, args.limit, label);
-            }
-        }
-    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -400,40 +449,27 @@ fn apply(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     if args.change.is_empty() {
         return Err("apply needs at least one --change FILE".to_owned().into());
     }
-    let (mut ds, report) = args.load(schema)?;
+    let (mut ds, report) = args.load_whole(schema, &args.inputs)?;
 
     let mut applied = cim_kit::Report::default();
     for path in &args.change {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        let diff = cim_kit::reader::read_difference(
+        let (diff, findings) = cim_kit::reader::read_difference(
             schema,
             std::io::BufReader::new(file),
             name.as_deref(),
             &args.read_options(schema)?,
         )
-        .map_err(|e| format!("{}: {}", path.display(), load_error(e)))?
-        .ok_or_else(|| {
-            format!(
-                "{} holds no dm:DifferenceModel; `cim diff` writes one",
-                path.display()
-            )
-        })?;
+        .map_err(|e| format!("{}: {}", path.display(), load_error(e)))?;
+        applied.extend(findings);
         // In the order given: each change set applies to the state the previous one left.
-        applied.extend(ds.apply_difference(&diff));
+        // Refused, nothing is written: the model is not what was asked for.
+        let report = ds
+            .apply_difference(&diff)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        applied.extend(report);
     }
-
-    // A refused change set left the model unchanged; do not write it out as a result.
-    let refused = applied
-        .iter()
-        .any(|d| d.rule == cim_kit::Rule::UnsatisfiedDependency);
-    if refused {
-        print_report(&mut io::stderr(), &applied, args.limit, "applying")?;
-        return Ok(ExitCode::from(1));
-    }
-
-    // Remove the empty shells a difference leaves for deleted objects.
-    let pruned = ds.prune_empty();
 
     let saved = ds
         .save_as_loaded(&dir)
@@ -442,14 +478,11 @@ fn apply(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
         for p in &saved.written {
             writeln!(out, "{}", p.display())?;
         }
-        if pruned > 0 {
-            let _ = writeln!(
-                io::stderr(),
-                "pruned {pruned} object(s) the change left empty"
-            );
-        }
     }
-    print_report(&mut io::stderr(), &applied, args.limit, "applying")?;
+    print_report(&mut io::stderr(), &applied, args.limit(), "applying")?;
+    if saved.unwritten > 0 {
+        return Err(format!("{} object(s) belong to no exported file", saved.unwritten).into());
+    }
     let mut all = report;
     all.extend(applied);
     Ok(exit_on_errors(&all))
@@ -573,15 +606,66 @@ fn flag_size(n: u64) -> String {
         )
 }
 
-fn load_one(schema: &'static Schema, input: &Path, args: &Args) -> Result<Dataset, String> {
-    let files = cim_kit::instance_files(input);
-    if files.is_empty() {
-        return Err(format!("no CIM inputs under {}", input.display()));
+/// The findings of a report, as fields of a JSON object.
+fn findings_json(report: &cim_kit::Report, limit: usize) -> Vec<(&'static str, String)> {
+    let shown = if limit == 0 { report.len() } else { limit };
+    let number = |n: Option<u64>| n.map_or_else(|| "null".to_owned(), |n| n.to_string());
+    let findings = report.iter().take(shown).map(|d| {
+        json::object([
+            ("severity", json::text(Some(&d.severity.to_string()))),
+            ("rule", json::text(Some(d.rule.code()))),
+            ("message", json::text(Some(&d.message))),
+            ("class", json::text(d.class)),
+            (
+                "object",
+                json::text(d.object.as_ref().map(|o| o.canonical()).as_deref()),
+            ),
+            ("attribute", json::text(d.attribute)),
+            ("source", json::text(d.source.as_deref())),
+            ("position", number(d.position)),
+            ("related_position", number(d.related_position)),
+        ])
+    });
+    vec![
+        ("errors", report.count(Severity::Error).to_string()),
+        ("warnings", report.count(Severity::Warning).to_string()),
+        ("notes", report.count(Severity::Info).to_string()),
+        ("findings", json::array(findings)),
+    ]
+}
+
+/// Just enough JSON to write one document: each function returns a serialized value.
+mod json {
+    pub fn text(s: Option<&str>) -> String {
+        let Some(s) = s else {
+            return "null".to_owned();
+        };
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                // Escaped beyond what JSON asks: C1 controls can drive a terminal.
+                c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
     }
-    let mut ds = Dataset::new(schema);
-    ds.load_files(&files, &args.read_options(schema)?)
-        .map_err(|e| format!("{}: {}", input.display(), load_error(e)))?;
-    Ok(ds)
+
+    pub fn array(items: impl IntoIterator<Item = String>) -> String {
+        format!("[{}]", items.into_iter().collect::<Vec<_>>().join(","))
+    }
+
+    pub fn object<'a>(fields: impl IntoIterator<Item = (&'a str, String)>) -> String {
+        let fields: Vec<String> = fields
+            .into_iter()
+            .map(|(k, v)| format!("{}:{v}", text(Some(k))))
+            .collect();
+        format!("{{{}}}", fields.join(","))
+    }
 }
 
 fn print_report(
@@ -634,7 +718,8 @@ struct Args {
     quiet: bool,
     help: bool,
     version: bool,
-    limit: usize,
+    json: bool,
+    limit: Option<usize>,
     max_input: Option<u64>,
 }
 
@@ -644,10 +729,7 @@ impl Args {
             raw.next().ok_or_else(|| format!("{flag} needs a value"))
         }
 
-        let mut args = Args {
-            limit: 20,
-            ..Default::default()
-        };
+        let mut args = Args::default();
         let mut raw = raw;
         while let Some(a) = raw.next() {
             match a.as_str() {
@@ -658,6 +740,7 @@ impl Args {
                 "--single-description" => args.single_description = true,
                 "--ntriples" => args.ntriples = true,
                 "--merged" => args.merged = true,
+                "--json" => args.json = true,
                 "-o" | "--out" => args.out = Some(PathBuf::from(value(&mut raw, "--out")?)),
                 "--vintage" => args.vintage = Some(value(&mut raw, "--vintage")?),
                 "--profile" => args.profile.push(value(&mut raw, "--profile")?),
@@ -673,9 +756,10 @@ impl Args {
                 }
                 "--limit" => {
                     let v = value(&mut raw, "--limit")?;
-                    args.limit = v
-                        .parse()
-                        .map_err(|_| format!("--limit takes a number, not {v:?}"))?;
+                    args.limit = Some(
+                        v.parse()
+                            .map_err(|_| format!("--limit takes a number, not {v:?}"))?,
+                    );
                 }
                 // Reject any unknown flag, short ones too, or it would be taken for an
                 // input path and silently ignored. A bare `-` is kept for a future stdin.
@@ -704,11 +788,7 @@ impl Args {
                 });
         }
         // Every input until one answers, not just the first.
-        let files: Vec<PathBuf> = self
-            .inputs
-            .iter()
-            .flat_map(cim_kit::instance_files)
-            .collect();
+        let files = files_of(&self.inputs)?;
         if let Some(schema) = cim_kit::load::detect_vintage(&files) {
             return Ok(schema);
         }
@@ -757,23 +837,60 @@ impl Args {
             .ok_or_else(|| "this command needs --out DIR".to_owned())
     }
 
-    /// Load every input into one dataset.
+    fn limit(&self) -> usize {
+        self.limit.unwrap_or(20)
+    }
+
+    /// Load every input into one dataset, reporting what could not be read.
     fn load(&self, schema: &'static Schema) -> Result<(Dataset, cim_kit::Report), String> {
-        if self.inputs.is_empty() {
-            return Err("no inputs given; `cim --help` shows the usage".to_owned());
+        let (ds, load) = self.load_set(schema, &self.inputs)?;
+        Ok((ds, load.report))
+    }
+
+    /// The same for a command whose result would be wrong, not merely smaller, without a
+    /// file: a missing object reads as a deleted one.
+    fn load_whole(
+        &self,
+        schema: &'static Schema,
+        inputs: &[PathBuf],
+    ) -> Result<(Dataset, cim_kit::Report), String> {
+        let (ds, load) = self.load_set(schema, inputs)?;
+        if let Some(d) = load.report.by_rule(cim_kit::Rule::UnreadableFile).next() {
+            return Err(format!(
+                "{}: {} (every input must be read whole)",
+                d.source.as_deref().unwrap_or("an input"),
+                d.message
+            ));
         }
-        let files: Vec<PathBuf> = self
-            .inputs
-            .iter()
-            .flat_map(cim_kit::instance_files)
-            .collect();
-        if files.is_empty() {
-            return Err("no CIM/XML or zip inputs found".to_owned());
+        Ok((ds, load.report))
+    }
+
+    fn load_set(
+        &self,
+        schema: &'static Schema,
+        inputs: &[PathBuf],
+    ) -> Result<(Dataset, cim_kit::LoadReport), String> {
+        if inputs.is_empty() {
+            return Err("no inputs given; `cim --help` shows the usage".to_owned());
         }
         let mut ds = Dataset::new(schema);
         let report = ds
-            .load_files(&files, &self.read_options(schema)?)
+            .load_files(files_of(inputs)?, &self.read_options(schema)?)
             .map_err(load_error)?;
-        Ok((ds, report.report))
+        Ok((ds, report))
     }
+}
+
+/// Every CIM file the inputs name. An input that is missing or holds none is an error: a
+/// typo among several must not pass as a smaller model.
+fn files_of(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    for input in inputs {
+        let found = cim_kit::instance_files(input).map_err(|e| e.to_string())?;
+        if found.is_empty() {
+            return Err(format!("no CIM/XML or zip files under {}", input.display()));
+        }
+        files.extend(found);
+    }
+    Ok(files)
 }

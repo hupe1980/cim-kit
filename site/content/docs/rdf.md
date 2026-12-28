@@ -2,6 +2,9 @@
 title = "Standard RDF"
 description = "Export a CGMES model as N-Triples or Turtle with every literal typed from the profile, so it loads in any RDF toolchain and passes ENTSO-E's SHACL shapes."
 weight = 50
+
+[extra]
+seo_title = "Convert CGMES to RDF: Turtle and N-Triples for SHACL"
 +++
 
 CIM/XML is not RDF a general parser can read: `rdf:parseType="Statements"` is not RDF
@@ -55,7 +58,8 @@ cim rdf MicroGrid-BE/ --out graphs/ --merged     # the whole model in one graph
 | CIM | RDF |
 |---|---|
 | Object with a UUID identifier | IRI `urn:uuid:<uuid>` — 61970-552's own identification rule |
-| Object with a non-conforming identifier | Blank node, or an IRI under `RdfOptions::base` |
+| Object whose identifier is an absolute IRI | That IRI |
+| Object with any other identifier | Blank node, or an IRI under `RdfOptions::base` |
 | Class | `rdf:type <namespace><ClassName>` |
 | Attribute | Predicate `<namespace><Class.attr>` |
 | Primitive value | Literal typed by `Primitive::xsd_datatype` |

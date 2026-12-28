@@ -1,10 +1,7 @@
-//! The reader must never panic, whatever bytes it is given.
+//! The reader never panics, whatever bytes it is given.
 //!
-//! `cargo fuzz` needs a nightly toolchain, so the targets under `fuzz/` are not part of
-//! the ordinary test run. This file exercises the same contract deterministically on
-//! stable: a corpus of hand-written pathological documents, plus systematic mutation of
-//! valid ones. It runs on every `cargo test`, so a regression cannot reach a release
-//! unnoticed even if nobody has run the fuzzer lately.
+//! Hand-written pathological documents and systematic mutation of valid ones, on stable and
+//! on every `cargo test`. The targets under `fuzz/` need nightly and run longer.
 
 #![cfg(feature = "cgmes3")]
 
@@ -455,13 +452,8 @@ fn the_report_a_broken_document_produces_is_bounded() {
 // Entities: never expanded, never fetched, never silent
 // ---------------------------------------------------------------------------
 
-/// A DOCTYPE's entities are not definitions this reader honours: IEC 61970-552 documents
-/// declare no DTD, so an internal subset is either a mistake or an attack — the billion
-/// laughs, or an external entity naming a local file. Neither may expand, and since
-/// keeping the reference literally is a tolerance, each one is reported.
-///
-/// Pins baseline SR-003. It holds today because quick-xml does not process DTDs; this is
-/// what notices if an upgrade ever starts to.
+/// A DOCTYPE's entities are never expanded, internal (billion laughs) or external (a local
+/// file): each reference is kept as text and reported.
 #[test]
 fn declared_and_external_entities_are_never_expanded() {
     let doc = r##"<?xml version="1.0"?>
@@ -581,7 +573,7 @@ fn a_directory_shares_one_budget_and_leniency_does_not_hide_it() {
     let options = ReadOptions::lenient().with_max_input_bytes(1 << 20);
     let mut ds = Dataset::new(SCHEMA);
     let err = ds
-        .load_files(cim_kit::instance_files(&dir), &options)
+        .load_files(cim_kit::instance_files(&dir).unwrap(), &options)
         .expect_err("the third file exceeds the shared budget");
     too_large(&err);
     assert!(
@@ -714,7 +706,7 @@ fn refused(doc: &str) -> cim_kit::Error {
 
 #[test]
 fn a_declaration_does_not_reach_the_elements_siblings() {
-    // FMS commissioning, against 0.5.1: the second element read as an ACLineSegment.
+    // `x` is bound on the first element only, so the second has no namespace.
     let doc = format!(
         r#"<rdf:RDF xmlns:rdf="{RDF}">
   <x:ACLineSegment xmlns:x="http://iec.ch/TC57/CIM100#" rdf:ID="_11111111-1111-4111-8111-111111111111"/>
@@ -857,4 +849,83 @@ fn a_character_xml_cannot_hold_is_removed_from_an_identifier_and_reported() {
     let (back, report) = read_lenient(std::str::from_utf8(&out).unwrap(), &ReadOptions::lenient());
     assert!(!report.has_errors(), "{report}");
     assert_eq!(back.len(), ds.len());
+}
+
+/// XML allows an attribute once per element. Taking either of two is a guess.
+#[test]
+fn an_attribute_given_twice_on_one_element_is_malformed() {
+    let doc = padded("11111111-1111-4111-8111-111111111111", 0);
+    let twice = doc.replacen(" rdf:ID=\"", " rdf:ID=\"_other\" rdf:ID=\"", 1);
+    assert_ne!(doc, twice);
+    let mut ds = Dataset::new(SCHEMA);
+    let err = read_into(&mut ds, twice.as_bytes(), None, &ReadOptions::lenient()).unwrap_err();
+    assert!(matches!(err, cim_kit::Error::Xml { .. }), "{err:?}");
+    assert!(ds.is_empty());
+}
+
+/// A path that is not there is an error from every loading call, naming the path.
+#[test]
+fn a_missing_path_is_an_error_everywhere() {
+    let gone = scratch("missing").join("nowhere");
+    let errors = [
+        cim_kit::instance_files(&gone).unwrap_err(),
+        Dataset::load(SCHEMA, [&gone]).unwrap_err(),
+        Dataset::load_dir(SCHEMA, &gone).unwrap_err(),
+        Dataset::open(&gone).unwrap_err(),
+        Dataset::new(SCHEMA)
+            .load_files([&gone], &ReadOptions::strict())
+            .unwrap_err(),
+    ];
+    for e in errors {
+        assert!(e.to_string().contains("nowhere"), "{e}");
+    }
+}
+
+/// One-call loading gives the whole set or an error; the detailed call reads the rest.
+#[test]
+fn a_set_with_a_truncated_file_is_not_a_smaller_model() {
+    let dir = scratch("partial");
+    let whole = padded("11111111-1111-4111-8111-111111111111", 0);
+    std::fs::write(dir.join("a_EQ.xml"), &whole).unwrap();
+    std::fs::write(dir.join("b_EQ.xml"), &whole[..whole.len() - 20]).unwrap();
+    let err = Dataset::load_dir(SCHEMA, &dir).unwrap_err();
+    assert!(err.to_string().contains("b_EQ.xml"), "{err}");
+
+    let mut ds = Dataset::new(SCHEMA);
+    let files = cim_kit::instance_files(&dir).unwrap();
+    let load = ds.load_files(files, &ReadOptions::lenient()).unwrap();
+    assert_eq!(load.report.by_rule(Rule::UnreadableFile).count(), 1);
+    assert_eq!(ds.len(), 1);
+}
+
+/// A directory that links to itself is walked once.
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_cycle_is_walked_once() {
+    let dir = scratch("cycle");
+    let doc = padded("11111111-1111-4111-8111-111111111111", 0);
+    std::fs::write(dir.join("EQ.xml"), doc).unwrap();
+    std::os::unix::fs::symlink(&dir, dir.join("again")).unwrap();
+    assert_eq!(cim_kit::instance_files(&dir).unwrap().len(), 1);
+}
+
+/// An archive says what it is by any of its entries, not by the first.
+#[test]
+#[cfg(feature = "zip")]
+fn an_archive_may_begin_with_something_else() {
+    use std::io::Write as _;
+    let path = scratch("mixed-zip").join("model.zip");
+    let mut zw = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    let doc = padded("11111111-1111-4111-8111-111111111111", 0);
+    for (name, text) in [("a_notes.xml", "<html/>"), ("b_EQ.xml", doc.as_str())] {
+        zw.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(text.as_bytes()).unwrap();
+    }
+    zw.finish().unwrap();
+    assert!(cim_kit::load::detect_file(&path).is_some());
+    let mut ds = Dataset::new(SCHEMA);
+    let load = ds.load_files([&path], &ReadOptions::lenient()).unwrap();
+    assert_eq!(ds.len(), 1);
+    assert_eq!(load.report.by_rule(Rule::UnreadableFile).count(), 1);
 }

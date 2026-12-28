@@ -1,23 +1,12 @@
 //! Object identification: `rdf:ID` versus `rdf:about` (IEC 61970-552).
 //!
-//! A file that *introduces* an object identifies it with `rdf:ID`; a file that adds to an
-//! object defined elsewhere uses `rdf:about`. Which of the two applies is a property of
-//! the **class within the profile**, not of the profile: the RDFS marks a class a profile
-//! only refers to with `cims:stereotype Description`. A Topology file therefore writes
-//! `TopologicalNode` with `rdf:ID` — Topology introduces it — and `Terminal` with
-//! `rdf:about`, because Equipment did.
+//! Which applies is a property of the class within the profile: a Topology file writes
+//! `TopologicalNode` with `rdf:ID`, which it introduces, and `Terminal` with `rdf:about`,
+//! which Equipment did.
 //!
-//! Deciding this per file instead silently rewrote every `rdf:ID` in the published State
-//! Variables and Topology files as `rdf:about`. The round-trip tests could not see it:
-//! they compare the assembled model, and the model is the same either way. These tests
-//! compare the *serialized form* against the published files.
-//!
-//! The same reasoning reaches one level further down, to what an object *says*. Counting
-//! identity styles cannot see a value being rewritten, and neither can the model-level
-//! round-trip, which compares parsed numbers — `2.62637E-05` and `0.0000262637` are the
-//! same `f64` on both sides of that comparison, so the assertion holds while the document
-//! changes. [`value_census`](common::value_census) closes that, and it is what caught the
-//! published corpus being re-exported with 8,623 of its numbers reformatted.
+//! A round trip compares assembled models and sees neither the identity form nor a
+//! reformatted number, so these tests compare the serialized form with the published files,
+//! and [`value_census`](common::value_census) the text of every value.
 
 #![cfg(feature = "cgmes3")]
 
@@ -135,16 +124,9 @@ fn re_export_identifies_objects_the_way_the_published_files_do() {
 
 /// Re-export reproduces the *text* of every value, not merely its number.
 ///
-/// Deliberately whole-model rather than per-file for the numbers themselves: a value
-/// legitimately moves between the files of a set. What must not change is what the model
-/// set says.
-///
-/// Model sets that contradict themselves are excluded by name — not by count, and not by
-/// tolerating a threshold. `MicroGrid-Type3` holds 24 hourly snapshots per directory, so
-/// loading one merges 24 different values for the same single-valued attributes and 23 of
-/// them are discarded by design ([`Dataset::merge_conflicts`]); a document that was never
-/// assembled cannot be reproduced. Asking the dataset whether it contradicts itself is the
-/// exact predicate, where "skip the big ones" would be a guess that quietly grows.
+/// Compared per model set, since a value may move between the files of a set. Sets that
+/// contradict themselves ([`Dataset::merge_conflicts`]) are excluded: `MicroGrid-Type3` holds
+/// 24 hourly snapshots per directory, of which merging keeps one.
 #[test]
 fn re_export_reproduces_the_text_of_every_value() {
     let root = require_corpus!(common::cgmes3_models());
@@ -171,7 +153,8 @@ fn re_export_reproduces_the_text_of_every_value() {
             model.replace('/', "_")
         ));
         std::fs::create_dir_all(&out).unwrap();
-        ds.save_as_loaded(&out).unwrap();
+        let saved = ds.save_as_loaded(&out).unwrap();
+        assert!(saved.is_complete(), "{model}: {saved:?}");
 
         let mut before = std::collections::BTreeMap::new();
         let mut after = std::collections::BTreeMap::new();
@@ -198,9 +181,7 @@ fn re_export_reproduces_the_text_of_every_value() {
         checked_models += 1;
     }
 
-    // Printed rather than only asserted: these are the numbers the documentation quotes,
-    // and a figure no command prints is a figure the next audit inherits instead of
-    // measuring (D54).
+    // Printed as well as asserted: the documentation quotes these numbers.
     println!("value census: {checked_models} model sets, {checked_values} value texts");
     assert!(
         checked_models >= 25,

@@ -108,17 +108,11 @@ pub fn element_census(text: &str) -> std::collections::BTreeMap<(String, &'stati
 
 /// Every object identifier in a document, exactly as it is spelled.
 ///
-/// The census above counts objects by class and by *identity style* — `rdf:ID` versus
-/// `rdf:about` — and never looks at the identifier text, which makes it structurally blind
-/// to an identifier being *rewritten*: the count and the style are unchanged when
-/// `_1C405140-0F45-…` comes back as `_1c405140-0f45-…`. So is the round-trip, where identity
-/// is the sixteen bytes by construction. The published CGMES 2.4.15 boundary set writes
-/// mixed-case hex, so this is not hypothetical.
+/// The element census counts objects and cannot see `_1C405140-…` come back as `_1c405140-…`.
 ///
-/// Header identifiers are excluded deliberately: `md:FullModel rdf:about="urn:uuid:_<uuid>"`
-/// appears in the published 2.4.15 files and is not a valid URN — RFC 8141 gives the uuid
-/// namespace no underscore — so writing the conforming form back is a repair rather than a
-/// loss, and the only place this crate knowingly does not reproduce its input.
+/// Header identifiers are excluded: published 2.4.15 files write
+/// `md:FullModel rdf:about="urn:uuid:_<uuid>"`, which is not a valid URN (RFC 8141), and the
+/// conforming form is written back.
 pub fn identifier_census(text: &str) -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
     for (attr, prefix) in [("rdf:ID=\"", ""), ("rdf:about=\"", "#")] {
@@ -139,10 +133,7 @@ pub fn identifier_census(text: &str) -> std::collections::BTreeSet<String> {
 }
 /// Every directory under `root` that directly holds instance files.
 ///
-/// The censuses walk all of them rather than a hand-written list: a list is a coverage
-/// claim nobody re-reads, and the one that used to live in `identity.rs` had narrowed to
-/// four model sets while the documentation still quoted the number the whole corpus gives
-/// (D54).
+/// Walked rather than listed by hand, so the censuses always cover the whole corpus.
 pub fn model_dirs(root: &Path) -> Vec<PathBuf> {
     fn walk(d: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(d) else { return };
@@ -167,19 +158,9 @@ pub fn model_dirs(root: &Path) -> Vec<PathBuf> {
 
 /// Every attribute value in a document, exactly as it is written.
 ///
-/// The third census, and the one the first two are structurally blind to. `element_census`
-/// counts objects by class and identity style; `identifier_census` compares identifier
-/// text; neither looks at what an object *says*, and the model-level round-trip cannot —
-/// it compares parsed values, so a published `2.62637E-05` re-exported as `0.0000262637`
-/// is equal by construction on both sides of the comparison.
-///
-/// A multiset rather than a sequence: re-export legitimately writes attributes in schema
-/// order rather than in the order the document happened to use, so position is not part of
-/// the claim. The text is.
-///
-/// Property elements only — a value is the text of a `prefix:Class.attribute` element with
-/// no `rdf:resource` and no `parseType`. References are the identifier census's business
-/// and compounds have no text of their own.
+/// A round trip compares parsed numbers and cannot see `2.62637E-05` become `0.0000262637`.
+/// A multiset, since re-export writes attributes in schema order. References and compounds
+/// are not included: they have no text of their own.
 pub fn value_census(text: &str) -> std::collections::BTreeMap<(String, String), usize> {
     let mut out = std::collections::BTreeMap::new();
     let mut rest = text;
@@ -197,13 +178,8 @@ pub fn value_census(text: &str) -> std::collections::BTreeMap<(String, String), 
             continue;
         }
         let Some(end) = rest.find('<') else { break };
-        // XML 1.0 §2.11: a conforming parser turns `\r\n` and a lone `\r` into `\n`
-        // before the application ever sees the text, so a producer that wrote CRLF inside
-        // a description cannot have it reproduced — the information is gone at parse, for
-        // every implementation. Normalising both sides here asks the question that is
-        // actually answerable: does the re-export preserve the value *a parser sees*.
-        // Without it, ENTSO-E's own quality corpus reports three false differences and the
-        // check that would catch a real loss of a control character gets switched off.
+        // XML 1.0 §2.11: a parser turns `\r\n` and a lone `\r` into `\n` before the application
+        // sees the text, so both sides are normalised.
         let text = rest[..end].replace("\r\n", "\n").replace('\r', "\n");
         *out.entry((name.to_owned(), text)).or_default() += 1;
     }
@@ -239,17 +215,9 @@ pub fn value_census_diff(
 
 /// Check a document against the XML and XML Namespaces recommendations.
 ///
-/// Returns `Err` with the first violation found.
-///
-/// The crate's own reader is deliberately tolerant, so re-reading what the writer produced
-/// says only that this crate can read it back — nothing about whether anyone else's parser
-/// will. The checks here are the ones a CIM consumer's parser applies: balanced and
-/// correctly nested elements, no duplicate attribute, every prefix bound before use, and
-/// every character inside XML 1.0's `Char` production.
-///
-/// The last is tested by this function directly rather than delegated to `quick-xml`, which
-/// the reader also uses and which enforces the `Char` production in neither direction. A
-/// checker built on the library it is checking inherits that library's permissions.
+/// Returns `Err` with the first violation: elements unbalanced or misnested, a duplicate
+/// attribute, an unbound prefix, or a character outside XML 1.0's `Char` production. The last
+/// is checked here because `quick-xml` does not.
 pub fn check_well_formed(text: &str) -> Result<(), String> {
     use quick_xml::NsReader;
     use quick_xml::events::Event;
@@ -444,4 +412,54 @@ pub fn census_diff(
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Whether `text` is one JSON document (RFC 8259) and nothing else, going by the values the
+/// command line writes: no negative or fractional numbers, no booleans.
+pub fn json_is_well_formed(text: &str) -> bool {
+    json_value(text.trim_end().as_bytes(), 0) == Some(text.trim_end().len())
+}
+
+/// Where the JSON value at `at` ends, if there is one.
+fn json_value(s: &[u8], at: usize) -> Option<usize> {
+    let list = |close: u8, item: &dyn Fn(usize) -> Option<usize>| {
+        let mut i = at + 1;
+        if *s.get(i)? == close {
+            return Some(i + 1);
+        }
+        loop {
+            i = item(i)?;
+            match *s.get(i)? {
+                b',' => i += 1,
+                c if c == close => return Some(i + 1),
+                _ => return None,
+            }
+        }
+    };
+    match *s.get(at)? {
+        b'{' => list(b'}', &|i| {
+            let colon = json_value(s, i).filter(|_| s[i] == b'"')?;
+            json_value(s, colon + 1).filter(|_| s[colon] == b':')
+        }),
+        b'[' => list(b']', &|i| json_value(s, i)),
+        b'"' => {
+            let mut i = at + 1;
+            loop {
+                i += match (*s.get(i)?, s.get(i + 1)) {
+                    (b'"', _) => return Some(i + 1),
+                    (0..0x20, _) => return None,
+                    (b'\\', Some(b'u')) => {
+                        let hex = s.get(i + 2..i + 6)?;
+                        hex.iter().all(u8::is_ascii_hexdigit).then_some(6)?
+                    }
+                    (b'\\', Some(b'"' | b'\\')) => 2,
+                    (b'\\', _) => return None,
+                    _ => 1,
+                };
+            }
+        }
+        b'n' => s[at..].starts_with(b"null").then_some(at + 4),
+        b'0'..=b'9' => Some(at + s[at..].iter().take_while(|c| c.is_ascii_digit()).count()),
+        _ => None,
+    }
 }

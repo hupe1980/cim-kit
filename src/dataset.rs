@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use crate::error::{Error, Result};
-use crate::header::{DifferenceModel, ModelHeader};
-use crate::mrid::Mrid;
+use crate::header::{DifferenceModel, ModelHeader, ModelKind};
+use crate::mrid::{Mrid, NameHash};
 use crate::object::Object;
 use crate::schema::{AttrId, AttrKind, ClassId, ProfileMask, Schema};
 use crate::value::Value;
@@ -22,25 +22,11 @@ impl ObjectId {
     }
 }
 
-/// How to treat references that do not resolve within the dataset.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum LinkPolicy {
-    /// Unresolved references are an error. Appropriate for a fully assembled model.
-    Strict,
-    /// Unresolved references are reported as diagnostics and otherwise tolerated.
-    ///
-    /// This is the default because real exchanges are routinely partial: a Steady State
-    /// Hypothesis file references equipment defined in a separate Equipment file, and a
-    /// model may legitimately be read before its boundary set is loaded.
-    #[default]
-    Lenient,
-}
-
 /// A set of CIM objects together with the headers of the files that produced them.
 ///
 /// CGMES splits one grid model across profile files (EQ, SSH, TP, SV, ...) that describe
 /// the *same* objects; loading them into one dataset merges attributes by mRID.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Dataset {
     schema: &'static Schema,
     /// `None` marks a removed slot, keeping [`ObjectId`]s stable.
@@ -55,15 +41,13 @@ pub struct Dataset {
     /// Keeps removal and reclassification O(1) instead of a bucket scan.
     class_slot: Vec<u32>,
     headers: Vec<ModelHeader>,
-    /// Objects each loaded file contributed, indexed by header slot.
-    by_source: Vec<Vec<ObjectId>>,
+    /// Objects each loaded file contributed, indexed by header slot, and whether the file
+    /// introduced each (`rdf:ID`) or referred to it (`rdf:about`).
+    by_source: Vec<Vec<(ObjectId, bool)>>,
     differences: Vec<DifferenceModel>,
-    /// Identifiers of the change sets applied to this dataset, which count as loaded
-    /// models when the next change set names what it supersedes.
+    /// The last change sets applied, where no header took their identifier over: one that
+    /// spanned several files, or a dataset with no headers.
     applied: Vec<Mrid>,
-    /// Models an applied change set superseded: no longer the state this dataset holds.
-    superseded: Vec<Mrid>,
-    link_policy: LinkPolicy,
     /// Single-valued attributes two files gave different values for.
     conflicts: Vec<MergeConflict>,
     /// Conflicts beyond [`Dataset::MAX_CONFLICTS`], counted but not kept.
@@ -98,8 +82,6 @@ impl Dataset {
             by_source: Vec::new(),
             differences: Vec::new(),
             applied: Vec::new(),
-            superseded: Vec::new(),
-            link_policy: LinkPolicy::default(),
             conflicts: Vec::new(),
             conflicts_dropped: 0,
         }
@@ -110,19 +92,9 @@ impl Dataset {
     /// Bounds memory when mismatched files disagree about every object.
     pub const MAX_CONFLICTS: usize = 1000;
 
-    pub fn with_link_policy(mut self, policy: LinkPolicy) -> Dataset {
-        self.link_policy = policy;
-        self
-    }
-
     #[inline]
     pub fn schema(&self) -> &'static Schema {
         self.schema
-    }
-
-    #[inline]
-    pub fn link_policy(&self) -> LinkPolicy {
-        self.link_policy
     }
 
     /// Headers of every file loaded into this dataset, in load order.
@@ -140,27 +112,30 @@ impl Dataset {
         self.headers.len() - 1
     }
 
-    /// Replace the header in slot `index`, keeping the objects already recorded against it.
+    /// Record that the file in header slot `source` contained `id`, and whether it
+    /// introduced the object (`rdf:ID`) or referred to it (`rdf:about`).
     ///
-    /// Used when a document's `md:FullModel` follows its first object, which has already
-    /// claimed a placeholder slot.
-    pub fn set_header(&mut self, index: usize, header: ModelHeader) {
-        if let Some(slot) = self.headers.get_mut(index) {
-            *slot = header;
-        }
-    }
-
-    /// Record that the file in header slot `source` contained `id`.
-    pub fn record_source(&mut self, source: usize, id: ObjectId) {
+    /// Returns the object's place among those the file contributed.
+    pub fn record_source(&mut self, source: usize, id: ObjectId, introduced: bool) -> usize {
         let Some(list) = self.by_source.get_mut(source) else {
-            return;
+            return 0;
         };
-        // One object element per file, so a repeat means the file described it twice.
-        if list.last() != Some(&id) {
-            list.push(id);
-        }
+        list.push((id, introduced));
+        let entry = list.len() - 1;
         if let Some(Some(o)) = self.objects.get_mut(id.index()) {
             o.from_file = true;
+        }
+        entry
+    }
+
+    /// The file in slot `source` introduced its object number `entry` after all.
+    pub(crate) fn introduce(&mut self, source: usize, entry: usize) {
+        if let Some(e) = self
+            .by_source
+            .get_mut(source)
+            .and_then(|list| list.get_mut(entry))
+        {
+            e.1 = true;
         }
     }
 
@@ -170,12 +145,43 @@ impl Dataset {
     /// Equipment file per modelling authority. Objects since removed with
     /// [`Dataset::remove`] are skipped (checked here, not on removal).
     pub fn objects_from(&self, source: usize) -> impl Iterator<Item = ObjectId> + '_ {
+        self.source_entries(source).map(|(id, _)| id)
+    }
+
+    /// [`Dataset::objects_from`], with whether the file introduced each object.
+    pub(crate) fn source_entries(
+        &self,
+        source: usize,
+    ) -> impl Iterator<Item = (ObjectId, bool)> + '_ {
         self.by_source
             .get(source)
             .map_or(&[][..], |v| v.as_slice())
             .iter()
             .copied()
-            .filter(move |&id| self.get(id).is_some())
+            .filter(move |&(id, _)| self.get(id).is_some())
+    }
+
+    /// The profiles the header in slot `source` declares, as far as the schema knows them.
+    pub(crate) fn source_profiles(&self, source: usize) -> ProfileMask {
+        self.headers
+            .get(source)
+            .map_or(0, |h| h.profile_mask(self.schema))
+    }
+
+    /// No file serving `profiles` describes these objects any more.
+    pub(crate) fn withdraw_sources(
+        &mut self,
+        withdrawn: &std::collections::HashSet<ObjectId>,
+        profiles: ProfileMask,
+    ) {
+        if withdrawn.is_empty() {
+            return;
+        }
+        for i in 0..self.by_source.len() {
+            if profiles == 0 || self.source_profiles(i) & profiles != 0 {
+                self.by_source[i].retain(|(id, _)| !withdrawn.contains(id));
+            }
+        }
     }
 
     /// Difference models read into this dataset, in load order.
@@ -186,20 +192,25 @@ impl Dataset {
         &self.differences
     }
 
-    /// The model states this dataset holds now: its headers' identifiers, less every model
-    /// an applied change set superseded, plus the change sets applied. A difference file
-    /// only read, not applied, is not among them.
+    /// The model states this dataset holds: what a change set may supersede.
+    ///
+    /// The identifiers of the loaded full models — which applying a change set replaces
+    /// with its own ([`Dataset::apply_difference`]) — and of applied change sets no single
+    /// file took the identifier of. A change file only read is not among them.
     pub fn model_ids(&self) -> impl Iterator<Item = &Mrid> + '_ {
         self.headers
             .iter()
+            .filter(|h| h.kind == ModelKind::Full)
             .filter_map(|h| h.id.as_ref())
-            .filter(|id| !self.superseded.contains(id))
             .chain(&self.applied)
     }
 
-    pub(crate) fn record_applied(&mut self, id: Option<Mrid>, superseded: &[Mrid]) {
-        self.superseded.extend(superseded.iter().cloned());
-        self.applied.extend(id);
+    pub(crate) fn headers_mut(&mut self) -> &mut [ModelHeader] {
+        &mut self.headers
+    }
+
+    pub(crate) fn applied_mut(&mut self) -> &mut Vec<Mrid> {
+        &mut self.applied
     }
 
     pub fn push_difference(&mut self, diff: DifferenceModel) {
@@ -208,13 +219,9 @@ impl Dataset {
 
     /// Profiles present across all loaded headers.
     pub fn profiles(&self) -> ProfileMask {
-        self.headers.iter().fold(0, |acc, h| {
-            acc | h
-                .profiles
-                .iter()
-                .filter_map(|iri| self.schema.profile_by_iri(iri))
-                .fold(0, |a, p| a | p.mask())
-        })
+        self.headers
+            .iter()
+            .fold(0, |acc, h| acc | h.profile_mask(self.schema))
     }
 
     /// Number of live objects.
@@ -311,7 +318,6 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
             self.push_difference(d);
         }
         self.applied.extend(other.applied);
-        self.superseded.extend(other.superseded);
 
         // `other`'s handles do not survive merging, so the per-file index is rebuilt
         // through a translation table.
@@ -322,9 +328,9 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
             }
         }
         for (i, ids) in other.by_source.into_iter().enumerate() {
-            for id in ids {
+            for (id, introduced) in ids {
                 if let Some(new) = moved.get(id.index()).copied().flatten() {
-                    self.record_source(base + i, new);
+                    self.record_source(base + i, new, introduced);
                 }
             }
         }
@@ -530,36 +536,49 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
 
     /// A UUID that identifies *what this model contains*.
     ///
-    /// Used as `md:FullModel rdf:about` when exporting a model that has none: unchanged
-    /// content gives an unchanged identifier, so exports stay deterministic.
-    ///
-    /// Covers the vintage and, per object in mRID order, its identifier, class and stored
-    /// values; not headers, per-file provenance or load order.
+    /// Two datasets of one vintage have the same content identifier exactly when
+    /// [`Dataset::difference_to`] finds nothing between them. It covers, per object, the
+    /// identifier, class and values; not headers, per-file provenance, spellings or load
+    /// order. An export of a model with no header uses it for `md:FullModel rdf:about`, so
+    /// unchanged content gives an unchanged identifier.
     ///
     /// Derived with SHA-1: guards against accident, not an adversary.
     pub fn content_id(&self) -> Mrid {
-        // mRID order, raw bytes into one buffer (no per-object allocation), with
-        // separators so adjacent fields cannot run together.
-        let mut ids: Vec<(&Mrid, ObjectId)> = self.iter().map(|(id, o)| (o.mrid(), id)).collect();
-        ids.sort_by(|a, b| a.0.cmp(b.0));
+        let mut objects: Vec<&Object> = self.iter().map(|(_, o)| o).collect();
+        objects.sort_unstable_by(|a, b| a.mrid().cmp(b.mrid()));
 
-        let mut buf: Vec<u8> = Vec::with_capacity(self.len() * 24 + 32);
-        buf.extend_from_slice(self.schema.vintage.as_bytes());
-        for (mrid, id) in ids {
+        let mut hash = NameHash::new(&Self::DERIVED_NS);
+        hash.update(self.schema.vintage.as_bytes());
+        // One buffer, reused: the fingerprint never holds the model a second time.
+        let (mut buf, mut repeats) = (Vec::new(), Vec::new());
+        for o in objects {
+            buf.clear();
             buf.push(0x1e);
-            match mrid.as_uuid_bytes() {
-                Some(b) => buf.extend_from_slice(b),
-                None => buf.extend_from_slice(mrid.canonical().as_bytes()),
-            }
-            let Some(o) = self.get(id) else { continue };
-            buf.push(0x1f);
+            fold_mrid(&mut buf, o.mrid());
             buf.extend_from_slice(&o.class().0.to_le_bytes());
-            for slot in o.slots() {
-                buf.extend_from_slice(&slot.attr.0.to_le_bytes());
-                fold_value(&mut buf, &slot.value);
+            for run in o.slots().chunk_by(|a, b| a.attr == b.attr) {
+                buf.extend_from_slice(&run[0].attr.0.to_le_bytes());
+                if let [slot] = run {
+                    buf.extend_from_slice(&1u32.to_le_bytes());
+                    fold_value(&mut buf, &slot.value);
+                    continue;
+                }
+                // The values of one attribute are a set: files may arrive in any order,
+                // and saying a thing twice says nothing more.
+                repeats.clear();
+                repeats.extend(run.iter().map(|slot| {
+                    let mut one = Vec::new();
+                    fold_value(&mut one, &slot.value);
+                    one
+                }));
+                repeats.sort_unstable();
+                repeats.dedup();
+                buf.extend_from_slice(&(repeats.len() as u32).to_le_bytes());
+                repeats.iter().for_each(|one| buf.extend_from_slice(one));
             }
+            hash.update(&buf);
         }
-        Mrid::new_v5(&Self::DERIVED_NS, &buf)
+        hash.finish()
     }
 
     /// Release unused capacity after bulk loading.
@@ -589,27 +608,6 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
         }
         out
     }
-
-    /// Fail if the link policy is [`LinkPolicy::Strict`] and references are unresolved.
-    pub fn check_links(&self) -> Result<()> {
-        if self.link_policy == LinkPolicy::Strict {
-            let dangling = self.dangling_references();
-            if !dangling.is_empty() {
-                let (id, attr, mrid) = &dangling[0];
-                let owner = self
-                    .get(*id)
-                    .map(|o| o.mrid().canonical())
-                    .unwrap_or_default();
-                return Err(Error::DanglingReference {
-                    object: owner,
-                    attribute: self.schema.attr(*attr).name,
-                    target: mrid.canonical(),
-                    total: dangling.len(),
-                });
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Append one value to a content fingerprint, in its stored rather than its printed form.
@@ -625,7 +623,7 @@ fn fold_value(buf: &mut Vec<u8>, v: &Value) {
         Value::Float(f) => {
             buf.push(3);
             // The number, not its spelling, matching `Real`'s equality.
-            buf.extend_from_slice(&f.get().to_bits().to_le_bytes());
+            buf.extend_from_slice(&f.identity_bits().to_le_bytes());
         }
         Value::Text(s) => {
             buf.push(4);
@@ -638,21 +636,34 @@ fn fold_value(buf: &mut Vec<u8>, v: &Value) {
         }
         Value::Reference(m) => {
             buf.push(6);
-            match m.as_uuid_bytes() {
-                Some(b) => buf.extend_from_slice(b),
-                None => buf.extend_from_slice(m.canonical().as_bytes()),
-            }
+            fold_mrid(buf, m);
         }
         Value::Compound(c) => {
             buf.push(7);
             buf.extend_from_slice(&c.class().0.to_le_bytes());
+            buf.extend_from_slice(&(c.len() as u32).to_le_bytes());
             for (a, v) in c.values() {
                 buf.extend_from_slice(&a.0.to_le_bytes());
                 fold_value(buf, v);
             }
         }
     }
-    buf.push(0x1d);
+}
+
+/// Append an identifier: sixteen bytes for a UUID, else its length and text.
+fn fold_mrid(buf: &mut Vec<u8>, m: &Mrid) {
+    match m.as_uuid_bytes() {
+        Some(b) => {
+            buf.push(0);
+            buf.extend_from_slice(b);
+        }
+        None => {
+            let text = m.canonical();
+            buf.push(1);
+            buf.extend_from_slice(&(text.len() as u64).to_le_bytes());
+            buf.extend_from_slice(text.as_bytes());
+        }
+    }
 }
 
 /// A precomputed index from referenced object to the objects that reference it.
