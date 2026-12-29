@@ -182,7 +182,11 @@ fn corpus_validation_findings_are_exactly_the_known_ones() {
             let rel = dir.strip_prefix(&root).unwrap_or(&dir);
             contradicting.insert(rel.display().to_string(), ds.merge_conflicts().len());
         }
-        let report = ds.validate();
+        let all = ValidateOptions::default().with_max_per_rule(0);
+        let report = ds.validate_with(&all);
+        // The totals do not depend on the limit.
+        let least = ds.validate_with(&ValidateOptions::default().with_max_per_rule(1));
+        assert_eq!(least.summary(), report.summary(), "{}", dir.display());
         for (rule, n) in report.summary() {
             *by_rule.entry(rule.code()).or_default() += n;
         }

@@ -14,7 +14,7 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::dataset::{Dataset, ObjectId};
-use crate::error::{Diagnostic, Error, Report, Result, Rule};
+use crate::error::{Diagnostic, Error, Recorder, Report, Result, Rule};
 use crate::header::{
     DM_NS, Description, DifferenceModel, HeaderProperty, MD_NS, ModelHeader, ModelKind,
     QualifiedName, Statement, StatementValue,
@@ -57,11 +57,11 @@ pub struct ReadOptions {
     pub report_deprecated: bool,
     /// Record a diagnostic for every identifier that is not a UUID.
     pub report_non_conforming_mrids: bool,
-    /// Stop recording after this many diagnostics. Zero means no limit.
+    /// Record at most this many findings per rule and severity. Zero means no limit.
     ///
-    /// Bounds the report's memory on a corrupt or hostile document. Past the cap reading
-    /// continues and the report ends with a note saying it was truncated.
-    pub max_diagnostics: usize,
+    /// Bounds the report's memory on a corrupt or hostile document. Reading continues, and
+    /// what is not recorded is counted in [`Report::omitted`].
+    pub max_per_rule: usize,
     /// Stop reading after this many bytes of input. Zero means no limit.
     ///
     /// Counts the bytes the parser accepts (for a zip archive, the *decompressed* bytes),
@@ -85,7 +85,7 @@ impl Default for ReadOptions {
             assume_profile: None,
             report_deprecated: false,
             report_non_conforming_mrids: false,
-            max_diagnostics: ReadOptions::DEFAULT_MAX_DIAGNOSTICS,
+            max_per_rule: Report::DEFAULT_MAX_PER_RULE,
             max_input_bytes: ReadOptions::DEFAULT_MAX_INPUT_BYTES,
             single_description: false,
         }
@@ -93,9 +93,6 @@ impl Default for ReadOptions {
 }
 
 impl ReadOptions {
-    /// How many diagnostics one read records before it stops recording.
-    pub const DEFAULT_MAX_DIAGNOSTICS: usize = 10_000;
-
     /// How many bytes one load call accepts by default: 8 GiB.
     ///
     /// Four times the largest published model set — QoCDC's pan-European TC4 merge, about
@@ -122,9 +119,9 @@ impl ReadOptions {
         self
     }
 
-    /// Cap the number of diagnostics one read records. Zero means no limit.
-    pub fn with_max_diagnostics(mut self, max: usize) -> Self {
-        self.max_diagnostics = max;
+    /// Limit the findings one read records per rule and severity. Zero means no limit.
+    pub fn with_max_per_rule(mut self, max: usize) -> Self {
+        self.max_per_rule = max;
         self
     }
 
@@ -584,10 +581,8 @@ struct Parser<'a> {
     schema: &'static Schema,
     options: &'a ReadOptions,
     source: Option<String>,
-    report: Report,
+    report: Recorder,
     header_only: bool,
-    /// Whether the report has already been closed off at `max_diagnostics`.
-    truncated: bool,
     /// The namespace bindings in scope, innermost last: the depth of the element that
     /// declared each, its prefix and its IRI. A document binds a handful, so a scan from
     /// the end is cheaper than hashing, and leaving an element truncates its bindings.
@@ -619,9 +614,8 @@ impl<'a> Parser<'a> {
             schema,
             options,
             source: source.map(str::to_owned),
-            report: Report::default(),
+            report: Recorder::new(options.max_per_rule),
             header_only,
-            truncated: false,
             ns: Vec::new(),
             rdf_spans: Cell::new([(0, 0); 3]),
             cache: HashMap::new(),
@@ -707,20 +701,6 @@ impl<'a> Parser<'a> {
     }
 
     fn diag(&mut self, d: Diagnostic, pos: u64) {
-        let max = self.options.max_diagnostics;
-        if max != 0 && self.report.len() >= max {
-            if !self.truncated {
-                self.truncated = true;
-                self.report.push(Diagnostic::warning(
-                    Rule::Structure,
-                    format!(
-                        "stopped recording after {max} diagnostics; reading continued \
-                         (raise ReadOptions::max_diagnostics to see the rest)"
-                    ),
-                ));
-            }
-            return;
-        }
         let mut d = d.with_position(pos);
         if let Some(s) = &self.source {
             d = d.with_source(s.clone());
@@ -977,7 +957,7 @@ impl<'a> Parser<'a> {
         Ok(ReadOutcome {
             header,
             difference,
-            report: std::mem::take(&mut self.report),
+            report: self.report.finish(),
             objects_read,
         })
     }
@@ -1162,9 +1142,7 @@ impl<'a> Parser<'a> {
                 self.diag(d, s.start);
             }
         }
-        for c in ds.absorb(id, object) {
-            ds.record_conflict(c);
-        }
+        ds.absorb(id, object, &[]);
         described.entry = ds.record_source(slot, id, introduced);
         doc.merged.insert(id.index() as u32, described);
     }
@@ -1242,11 +1220,7 @@ impl<'a> Parser<'a> {
         }
         held.defined |= s.defined;
         // Those reported above carry positions; the rest are with another document.
-        for c in ds.absorb(id, s.object) {
-            if !reported.contains(&c.attr) {
-                ds.record_conflict(c);
-            }
-        }
+        ds.absorb(id, s.object, &reported);
     }
 
     /// Handle an opening (or self-closing) element. Returns the context to enter.

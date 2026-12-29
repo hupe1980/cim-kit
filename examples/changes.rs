@@ -45,7 +45,7 @@ fn main() -> cim_kit::Result<()> {
     // Apply it to a fresh copy of the base and check we arrive at the target.
     let mut replayed = Dataset::load_dir(SCHEMA, base_dir)?;
     let applied = replayed.apply_difference(&change.model)?;
-    eprintln!("applied with {} finding(s)", applied.len());
+    eprintln!("applied with {} finding(s)", applied.total());
     if options.profiles == 0 {
         // Only a whole-model change set is expected to reproduce the whole target.
         assert_eq!(replayed.content_id(), target.content_id());

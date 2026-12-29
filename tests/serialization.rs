@@ -1492,7 +1492,8 @@ fn a_property_repeated_without_end_stays_within_the_report_bound() {
         "  <cim:ACLineSegment rdf:ID=\"_{A}\">\n{body}  </cim:ACLineSegment>"
     ));
     let (_, report) = read(&src);
-    assert_eq!(report.len(), ReadOptions::DEFAULT_MAX_DIAGNOSTICS + 1);
+    assert_eq!(report.len(), Report::DEFAULT_MAX_PER_RULE);
+    assert_eq!(report.total(), 99_999);
 }
 
 /// One object described twice, with differing `r`.
@@ -1789,6 +1790,49 @@ fn a_conflict_between_files_is_still_recorded_by_the_dataset() {
     assert_eq!(ds.merge_conflicts().len(), 1);
 }
 
+/// Every contradiction is listed, however many, read into one dataset or merged.
+#[test]
+fn every_conflict_between_files_is_listed() {
+    const N: usize = 1_500;
+    let named = |name: &str| {
+        let line = |i| {
+            format!(
+                "  <cim:ACLineSegment rdf:ID=\"_33333333-3333-4333-8333-{i:012}\">\n    \
+                 <cim:IdentifiedObject.name>{name}{i}</cim:IdentifiedObject.name>\n  \
+                 </cim:ACLineSegment>\n"
+            )
+        };
+        doc(&(0..N).map(line).collect::<String>())
+    };
+    let read = |names: &[&str]| {
+        let mut ds = Dataset::new(SCHEMA);
+        for name in names {
+            let options = ReadOptions::lenient();
+            read_into(&mut ds, named(name).as_bytes(), None, &options).unwrap();
+        }
+        ds
+    };
+    let texts = |ds: &Dataset, i: usize| {
+        let c = &ds.merge_conflicts()[i];
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        (text(&c.discarded), text(&c.kept))
+    };
+
+    // A third file's value replaces the second's, as a conflict of its own.
+    let ds = read(&["a", "b", "c"]);
+    assert_eq!(ds.merge_conflicts().len(), 2 * N);
+    assert_eq!(texts(&ds, 7), ("a7".into(), "b7".into()));
+    assert_eq!(texts(&ds, N + 7), ("b7".into(), "c7".into()));
+
+    // Merged: what the first held, what the merge found, what the second held.
+    let mut left = read(&["a", "b"]);
+    left.merge(read(&["c", "d"])).unwrap();
+    assert_eq!(left.merge_conflicts().len(), 3 * N);
+    assert_eq!(texts(&left, 0), ("a0".into(), "b0".into()));
+    assert_eq!(texts(&left, N), ("b0".into(), "d0".into()));
+    assert_eq!(texts(&left, 2 * N), ("c0".into(), "d0".into()));
+}
+
 #[test]
 fn a_second_description_against_another_file_is_a_conflict_between_files() {
     // File one gives `r`; file two describes the line twice and gives `r` only the second
@@ -1834,7 +1878,8 @@ fn descriptions_repeated_without_end_stay_within_the_report_bound() {
         })
         .collect();
     let (ds, report) = read(&doc(&body));
-    assert_eq!(report.len(), ReadOptions::DEFAULT_MAX_DIAGNOSTICS + 1);
+    assert_eq!(report.len(), Report::DEFAULT_MAX_PER_RULE);
+    assert_eq!(report.total(), 99_999);
     assert_eq!(ds.len(), 1);
 }
 

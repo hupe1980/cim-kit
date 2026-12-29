@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::dataset::Dataset;
-use crate::error::{Diagnostic, Report, Rule};
+use crate::error::{Diagnostic, Recorder, Report, Rule};
 use crate::header::ModelHeader;
 use crate::mrid::{Mrid, MridForm};
 use crate::object::Object;
@@ -66,9 +66,11 @@ pub struct ValidateOptions {
     /// Restrict checks to these profiles. Empty means "the profiles the headers declare",
     /// falling back to every profile the schema knows.
     pub profiles: ProfileMask,
-    /// Stop after this many diagnostics; zero means no limit. Prevents a broken file
-    /// producing millions.
-    pub max_diagnostics: usize,
+    /// Record at most this many findings per rule and severity; zero means no limit.
+    ///
+    /// Every object is checked either way, and what is not recorded is counted in
+    /// [`Report::omitted`].
+    pub max_per_rule: usize,
 }
 
 impl Default for ValidateOptions {
@@ -89,7 +91,7 @@ impl Default for ValidateOptions {
             merge_conflicts: true,
             serializable: true,
             profiles: 0,
-            max_diagnostics: 10_000,
+            max_per_rule: Report::DEFAULT_MAX_PER_RULE,
         }
     }
 }
@@ -132,6 +134,12 @@ impl ValidateOptions {
         self.profiles = profiles;
         self
     }
+
+    /// Limit the findings recorded per rule and severity. Zero means no limit.
+    pub fn with_max_per_rule(mut self, max: usize) -> Self {
+        self.max_per_rule = max;
+        self
+    }
 }
 
 /// Validate a dataset with default options.
@@ -142,7 +150,7 @@ pub fn validate(dataset: &Dataset) -> Report {
 /// Validate a dataset.
 pub fn validate_with(dataset: &Dataset, options: &ValidateOptions) -> Report {
     let schema = dataset.schema();
-    let mut report = Report::default();
+    let mut report = Recorder::new(options.max_per_rule);
 
     // Which profiles to judge required-ness against. An attribute that is mandatory in
     // Equipment must not be reported as missing when only a Topology file is loaded.
@@ -159,7 +167,9 @@ pub fn validate_with(dataset: &Dataset, options: &ValidateOptions) -> Report {
 
     if options.headers {
         for h in dataset.headers() {
-            report.extend(validate_header(h));
+            for d in validate_header(h) {
+                report.push(d);
+            }
         }
     }
     if options.dependencies {
@@ -173,20 +183,10 @@ pub fn validate_with(dataset: &Dataset, options: &ValidateOptions) -> Report {
     }
 
     for (_, obj) in dataset.iter() {
-        if options.max_diagnostics != 0 && report.len() >= options.max_diagnostics {
-            report.push(Diagnostic::warning(
-                Rule::Structure,
-                format!(
-                    "validation stopped after {} diagnostics",
-                    options.max_diagnostics
-                ),
-            ));
-            break;
-        }
         check_object(schema, dataset, obj, scope, options, &mut report);
     }
 
-    report
+    report.finish()
 }
 
 fn check_object(
@@ -195,17 +195,17 @@ fn check_object(
     obj: &Object,
     scope: ProfileMask,
     options: &ValidateOptions,
-    report: &mut Report,
+    report: &mut Recorder,
 ) {
     let class = schema.class(obj.class());
     let mrid = obj.mrid();
 
     if options.mrid_conformance && !mrid.is_conforming() {
-        report.push(
-            Diagnostic::warning(Rule::NonConformingMrid, mrid_complaint(mrid))
+        report.warning(Rule::NonConformingMrid, |d| {
+            d.with_message(mrid_complaint(mrid))
                 .with_class(class.name)
-                .with_object(mrid.clone()),
-        );
+                .with_object(mrid.clone())
+        });
     }
 
     if options.serializable {
@@ -213,25 +213,19 @@ fn check_object(
     }
 
     if !class.concrete {
-        report.push(
-            Diagnostic::error(
-                Rule::AbstractInstantiated,
-                format!("abstract class {} has an instance", class.name),
-            )
-            .with_class(class.name)
-            .with_object(mrid.clone()),
-        );
+        report.error(Rule::AbstractInstantiated, |d| {
+            d.with_message(format!("abstract class {} has an instance", class.name))
+                .with_class(class.name)
+                .with_object(mrid.clone())
+        });
     }
 
     if options.deprecation && class.deprecated {
-        report.push(
-            Diagnostic::info(
-                Rule::Deprecated,
-                format!("class {} is deprecated", class.name),
-            )
-            .with_class(class.name)
-            .with_object(mrid.clone()),
-        );
+        report.info(Rule::Deprecated, |d| {
+            d.with_message(format!("class {} is deprecated", class.name))
+                .with_class(class.name)
+                .with_object(mrid.clone())
+        });
     }
 
     // A value stored under an attribute this class does not have is otherwise *invisible*:
@@ -251,21 +245,18 @@ fn check_object(
 
             let def = schema.attr(slot.attr);
             if !schema.is_a(obj.class(), def.owner) {
-                report.push(
-                    Diagnostic::error(
-                        Rule::UnknownAttribute,
-                        format!(
-                            "{} is declared on {} and cannot be stored on a {}; it would be \
+                report.error(Rule::UnknownAttribute, |d| {
+                    d.with_message(format!(
+                        "{} is declared on {} and cannot be stored on a {}; it would be \
                              dropped on export",
-                            def.name,
-                            schema.class(def.owner).name,
-                            class.name
-                        ),
-                    )
+                        def.name,
+                        schema.class(def.owner).name,
+                        class.name
+                    ))
                     .with_class(class.name)
                     .with_object(mrid.clone())
-                    .with_attribute(def.name),
-                );
+                    .with_attribute(def.name)
+                });
             }
         }
     }
@@ -294,53 +285,44 @@ fn check_object(
                 let defining = class.defined_in & class.concrete_in;
                 let definition_loaded = defining & scope != 0;
                 if object_in_profile && definition_loaded {
-                    report.push(
-                        Diagnostic::error(
-                            Rule::MissingRequired,
-                            format!("required attribute {} is missing", def.name),
-                        )
-                        .with_class(class.name)
-                        .with_object(mrid.clone())
-                        .with_attribute(def.name),
-                    );
+                    report.error(Rule::MissingRequired, |d| {
+                        d.with_message(format!("required attribute {} is missing", def.name))
+                            .with_class(class.name)
+                            .with_object(mrid.clone())
+                            .with_attribute(def.name)
+                    });
                 }
             }
             continue;
         }
 
         if options.cardinality && count > def.mult.max() {
-            report.push(
-                Diagnostic::error(
-                    Rule::CardinalityExceeded,
-                    format!(
-                        "{} occurs {} times but permits at most {}",
-                        def.name,
-                        count,
-                        def.mult.max()
-                    ),
-                )
+            report.error(Rule::CardinalityExceeded, |d| {
+                d.with_message(format!(
+                    "{} occurs {} times but permits at most {}",
+                    def.name,
+                    count,
+                    def.mult.max()
+                ))
                 .with_class(class.name)
                 .with_object(mrid.clone())
-                .with_attribute(def.name),
-            );
+                .with_attribute(def.name)
+            });
         }
         // A bounded lower limit above one — `M:2..2` and friends — is not covered by the
         // "required attribute is missing" check, which only sees absence.
         if options.cardinality && in_scope && count < def.mult.min() && count > 0 {
-            report.push(
-                Diagnostic::error(
-                    Rule::MissingRequired,
-                    format!(
-                        "{} occurs {} times but requires at least {}",
-                        def.name,
-                        count,
-                        def.mult.min()
-                    ),
-                )
+            report.error(Rule::MissingRequired, |d| {
+                d.with_message(format!(
+                    "{} occurs {} times but requires at least {}",
+                    def.name,
+                    count,
+                    def.mult.min()
+                ))
                 .with_class(class.name)
                 .with_object(mrid.clone())
-                .with_attribute(def.name),
-            );
+                .with_attribute(def.name)
+            });
         }
 
         if options.datatypes || options.fixed_values {
@@ -358,15 +340,12 @@ fn check_object(
         }
 
         if options.deprecation && def.deprecated {
-            report.push(
-                Diagnostic::info(
-                    Rule::Deprecated,
-                    format!("attribute {} is deprecated", def.name),
-                )
-                .with_class(class.name)
-                .with_object(mrid.clone())
-                .with_attribute(def.name),
-            );
+            report.info(Rule::Deprecated, |d| {
+                d.with_message(format!("attribute {} is deprecated", def.name))
+                    .with_class(class.name)
+                    .with_object(mrid.clone())
+                    .with_attribute(def.name)
+            });
         }
 
         // Reference checks.
@@ -378,19 +357,16 @@ fn check_object(
                 match dataset.by_mrid(m) {
                     None => {
                         if options.references {
-                            report.push(
-                                Diagnostic::warning(
-                                    Rule::DanglingReference,
-                                    format!(
-                                        "{} points at {} which is not in the dataset",
-                                        def.name,
-                                        m.canonical()
-                                    ),
-                                )
+                            report.warning(Rule::DanglingReference, |d| {
+                                d.with_message(format!(
+                                    "{} points at {} which is not in the dataset",
+                                    def.name,
+                                    m.canonical()
+                                ))
                                 .with_class(class.name)
                                 .with_object(mrid.clone())
-                                .with_attribute(def.name),
-                            );
+                                .with_attribute(def.name)
+                            });
                         }
                     }
                     Some(t) => {
@@ -403,21 +379,18 @@ fn check_object(
                         let compatible =
                             schema.is_a(t.class(), target) || schema.is_a(target, t.class());
                         if options.reference_targets && !compatible {
-                            report.push(
-                                Diagnostic::error(
-                                    Rule::WrongReferenceTarget,
-                                    format!(
-                                        "{} must point at {} but {} is a {}",
-                                        def.name,
-                                        schema.class(target).name,
-                                        m.canonical(),
-                                        schema.class(t.class()).name
-                                    ),
-                                )
+                            report.error(Rule::WrongReferenceTarget, |d| {
+                                d.with_message(format!(
+                                    "{} must point at {} but {} is a {}",
+                                    def.name,
+                                    schema.class(target).name,
+                                    m.canonical(),
+                                    schema.class(t.class()).name
+                                ))
                                 .with_class(class.name)
                                 .with_object(mrid.clone())
-                                .with_attribute(def.name),
-                            );
+                                .with_attribute(def.name)
+                            });
                         }
                     }
                 }
@@ -432,28 +405,25 @@ fn check_compound_membership(
     value: &Value,
     class: &'static str,
     mrid: &Mrid,
-    report: &mut Report,
+    report: &mut Recorder,
 ) {
     let Value::Compound(c) = value else { return };
     for (attr, v) in c.values() {
         let def = schema.attr(*attr);
         if !schema.is_a(c.class(), def.owner) {
-            report.push(
-                Diagnostic::error(
-                    Rule::UnknownAttribute,
-                    format!(
-                        "{} is declared on {} and cannot be stored on a {} compound; it \
+            report.error(Rule::UnknownAttribute, |d| {
+                d.with_message(format!(
+                    "{} is declared on {} and cannot be stored on a {} compound; it \
                          would be written into the document anyway, which no consumer of \
                          that profile will accept",
-                        def.name,
-                        schema.class(def.owner).name,
-                        schema.class(c.class()).name
-                    ),
-                )
+                    def.name,
+                    schema.class(def.owner).name,
+                    schema.class(c.class()).name
+                ))
                 .with_class(class)
                 .with_object(mrid.clone())
-                .with_attribute(def.name),
-            );
+                .with_attribute(def.name)
+            });
         }
         // Compounds nest: a `StreetAddress` holds a `StreetDetail`.
         check_compound_membership(schema, v, class, mrid, report);
@@ -469,24 +439,21 @@ fn check_serializable(
     obj: &Object,
     class: &'static str,
     mrid: &Mrid,
-    report: &mut Report,
+    report: &mut Recorder,
 ) {
     use crate::xml::{IdentifierForm, describe_char, find_illegal};
 
     if mrid.form_in_xml() == IdentifierForm::Unwritable {
-        report.push(
-            Diagnostic::error(
-                Rule::UnserializableIdentifier,
-                format!(
-                    "identifier {:?} is neither an XML NCName nor an absolute IRI, so it has \
+        report.error(Rule::UnserializableIdentifier, |d| {
+            d.with_message(format!(
+                "identifier {:?} is neither an XML NCName nor an absolute IRI, so it has \
                      no valid rdf:ID or rdf:about form; the document written will be \
                      well-formed XML but not valid RDF/XML",
-                    mrid.as_written()
-                ),
-            )
+                mrid.as_written()
+            ))
             .with_class(class)
-            .with_object(mrid.clone()),
-        );
+            .with_object(mrid.clone())
+        });
     }
 
     // Only text carries characters; enumerations, references and compounds serialize
@@ -497,26 +464,23 @@ fn check_serializable(
         attr: AttrId,
         class: &'static str,
         mrid: &Mrid,
-        report: &mut Report,
+        report: &mut Recorder,
     ) {
         match value {
             Value::Text(s) => {
                 if let Some((offset, c)) = find_illegal(s) {
                     let def = schema.attr(attr);
-                    report.push(
-                        Diagnostic::error(
-                            Rule::IllegalXmlCharacter,
-                            format!(
-                                "{} holds {}, which XML 1.0 cannot represent in any form; it \
+                    report.error(Rule::IllegalXmlCharacter, |d| {
+                        d.with_message(format!(
+                            "{} holds {}, which XML 1.0 cannot represent in any form; it \
                                  will be dropped on export (first at byte {offset} of the value)",
-                                def.name,
-                                describe_char(c)
-                            ),
-                        )
+                            def.name,
+                            describe_char(c)
+                        ))
                         .with_class(class)
                         .with_object(mrid.clone())
-                        .with_attribute(def.name),
-                    );
+                        .with_attribute(def.name)
+                    });
                 }
             }
             Value::Compound(c) => {
@@ -546,19 +510,16 @@ fn check_value(
     class: &'static str,
     mrid: &Mrid,
     options: &ValidateOptions,
-    report: &mut Report,
+    report: &mut Recorder,
 ) {
     let def = schema.attr(attr);
     let mut mismatch = |expected: &str, found: &str| {
-        report.push(
-            Diagnostic::error(
-                Rule::DatatypeMismatch,
-                format!("{} expects {expected} but holds {found}", def.name),
-            )
-            .with_class(class)
-            .with_object(mrid.clone())
-            .with_attribute(def.name),
-        );
+        report.error(Rule::DatatypeMismatch, |d| {
+            d.with_message(format!("{} expects {expected} but holds {found}", def.name))
+                .with_class(class)
+                .with_object(mrid.clone())
+                .with_attribute(def.name)
+        });
     };
 
     if options.datatypes {
@@ -610,15 +571,15 @@ fn check_value(
         let actual = crate::value::display_value(schema, value);
         // A fixed value is compared as text: the schema pins the lexical form.
         if actual != fixed && !actual.is_empty() {
-            report.push(
-                Diagnostic::warning(
-                    Rule::FixedValueMismatch,
-                    format!("{} is fixed to {fixed:?} but holds {actual:?}", def.name),
-                )
+            report.warning(Rule::FixedValueMismatch, |d| {
+                d.with_message(format!(
+                    "{} is fixed to {fixed:?} but holds {actual:?}",
+                    def.name
+                ))
                 .with_class(class)
                 .with_object(mrid.clone())
-                .with_attribute(def.name),
-            );
+                .with_attribute(def.name)
+            });
         }
     }
 }
@@ -637,7 +598,7 @@ fn primitive_mismatch(p: crate::schema::Primitive, value: &Value) -> Option<&'st
 /// A header/content mismatch (e.g. an Equipment file carrying ShortCircuit attributes
 /// without declaring that profile), checked against each value's own file, not the union.
 /// Aggregated **per attribute**, not per value.
-fn check_profile_reach(dataset: &Dataset, report: &mut Report) {
+fn check_profile_reach(dataset: &Dataset, report: &mut Recorder) {
     let schema = dataset.schema();
     // Attribute -> (number of values affected, an example object).
     let mut undeclared: BTreeMap<AttrId, (usize, Mrid)> = BTreeMap::new();
@@ -664,20 +625,17 @@ fn check_profile_reach(dataset: &Dataset, report: &mut Report) {
             .filter(|(i, _)| def.used_in & ProfileId(*i as u16).mask() != 0)
             .map(|(_, p)| p.keyword)
             .collect();
-        report.push(
-            Diagnostic::warning(
-                Rule::AttributeNotInProfile,
-                format!(
-                    "{} is set on {count} object(s) by files whose header does not declare \
+        report.warning(Rule::AttributeNotInProfile, |d| {
+            d.with_message(format!(
+                "{} is set on {count} object(s) by files whose header does not declare \
                      profile(s) {}, which is where the schema puts it",
-                    def.name,
-                    profiles.join("+")
-                ),
-            )
+                def.name,
+                profiles.join("+")
+            ))
             .with_class(schema.class(def.owner).name)
             .with_object(example)
-            .with_attribute(def.name),
-        );
+            .with_attribute(def.name)
+        });
     }
 }
 
@@ -685,38 +643,28 @@ fn check_profile_reach(dataset: &Dataset, report: &mut Report) {
 ///
 /// Read back from [`Dataset`], which records conflicts while merging. A warning, not an
 /// error: a change file loaded over its base produces them legitimately.
-fn check_merge_conflicts(dataset: &Dataset, report: &mut Report) {
+fn check_merge_conflicts(dataset: &Dataset, report: &mut Recorder) {
     let schema = dataset.schema();
     for c in dataset.merge_conflicts() {
         let def = schema.attr(c.attr);
-        report.push(
-            Diagnostic::warning(
-                Rule::ConflictingValue,
-                format!(
-                    "{} was given {} by one file and {} by another; the later value is kept",
-                    def.name,
-                    crate::value::display_value(schema, &c.discarded),
-                    crate::value::display_value(schema, &c.kept),
-                ),
-            )
+        report.warning(Rule::ConflictingValue, |d| {
+            d.with_message(format!(
+                "{} was given {} by one file and {} by another; the later value is kept",
+                def.name,
+                crate::value::display_value(schema, &c.discarded),
+                crate::value::display_value(schema, &c.kept),
+            ))
             .with_class(schema.class(def.owner).name)
             .with_object(c.object.clone())
-            .with_attribute(def.name),
-        );
-    }
-    let dropped = dataset.merge_conflicts_dropped();
-    if dropped > 0 {
-        report.push(Diagnostic::warning(
-            Rule::ConflictingValue,
-            format!("{dropped} further conflicting value(s) were counted but not recorded"),
-        ));
+            .with_attribute(def.name)
+        });
     }
 }
 
 /// Check that every `md:Model.DependentOn` was satisfied by a loaded file: the model named,
 /// or one that supersedes it, since a file keeps its header when a model it depends on is
 /// replaced (IEC 61970-552 §5.3).
-fn check_dependencies(dataset: &Dataset, report: &mut Report) {
+fn check_dependencies(dataset: &Dataset, report: &mut Recorder) {
     let loaded: std::collections::HashSet<&Mrid> = dataset
         .headers()
         .iter()
@@ -725,13 +673,13 @@ fn check_dependencies(dataset: &Dataset, report: &mut Report) {
     for h in dataset.headers() {
         for dep in &h.dependent_on {
             if !loaded.contains(dep) {
-                report.push(
-                    Diagnostic::warning(
-                        Rule::UnsatisfiedDependency,
-                        format!("model depends on {} which was not loaded", dep.canonical()),
-                    )
-                    .with_source(h.source.clone().unwrap_or_else(|| "<header>".into())),
-                );
+                report.warning(Rule::UnsatisfiedDependency, |d| {
+                    d.with_message(format!(
+                        "model depends on {} which was not loaded",
+                        dep.canonical()
+                    ))
+                    .with_source(h.source.clone().unwrap_or_else(|| "<header>".into()))
+                });
             }
         }
     }

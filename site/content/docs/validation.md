@@ -14,7 +14,6 @@ export with [`rdf`](@/docs/rdf.md) and use a SHACL engine.
 
 ```rust
 use cim_kit::prelude::*;
-use cim_kit::ValidateOptions;
 
 fn check(grid: &Dataset) -> bool {
     let _defaults = grid.validate();
@@ -91,17 +90,21 @@ fn coverage(grid: &Dataset) {
 ## Choosing checks
 
 ```rust
-use cim_kit::ValidateOptions;
+use cim_kit::prelude::*;
 
 fn options() -> ValidateOptions {
     ValidateOptions {
         required_attributes: false,   // e.g. for a partial model set
         deprecation: true,
-        max_diagnostics: 50_000,      // 0 for no limit
+        max_per_rule: 50,             // 0 for no limit
         ..ValidateOptions::default()
     }
 }
 ```
+
+A report lists up to `max_per_rule` findings per rule and severity (default 1,000) and counts
+the rest in `Report::omitted`. Every object is checked either way, so `has_errors()`,
+`total()`, `count()` and `summary()` do not depend on the limit.
 
 `for_profiles(mask)` restricts the run to one profile's expectations — for example, to
 validate a file that claims to be Equipment only.

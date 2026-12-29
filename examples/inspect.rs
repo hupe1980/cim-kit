@@ -30,7 +30,7 @@ fn main() -> cim_kit::Result<()> {
         "{} file(s), {} object(s), {} read diagnostic(s)",
         files.len(),
         ds.len(),
-        load.report.len()
+        load.report.total()
     );
 
     // Reverse traversal is a scan unless it is indexed. Build the index once.

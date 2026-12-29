@@ -424,7 +424,7 @@ fn objects_without_an_identifier_do_not_collapse_into_one() {
 }
 
 /// A lenient read answers a broken document with a diagnostic per problem, so the report
-/// grows with how broken the input is. Past the cap it stops growing and says so.
+/// grows with how broken the input is. Past the limit findings are counted, not recorded.
 #[test]
 fn the_report_a_broken_document_produces_is_bounded() {
     let mut body = String::new();
@@ -433,19 +433,76 @@ fn the_report_a_broken_document_produces_is_bounded() {
     }
     let doc = wrap(&body);
 
-    let (_, capped) = read_lenient(&doc, &ReadOptions::lenient().with_max_diagnostics(100));
-    assert_eq!(capped.len(), 101, "100 findings plus the note that says so");
+    let (_, limited) = read_lenient(&doc, &ReadOptions::lenient().with_max_per_rule(100));
+    assert_eq!((limited.len(), limited.total()), (100, 5_000));
+    assert_eq!(limited.omitted.len(), 1);
     assert!(
-        capped
-            .iter()
-            .last()
-            .is_some_and(|d| d.message.contains("stopped recording")),
-        "the truncation is stated rather than silent"
+        limited
+            .to_string()
+            .ends_with("warning[CIM0001]: 4900 more, not listed\n")
     );
 
+    let (_, default) = read_lenient(&doc, &ReadOptions::lenient());
+    assert_eq!(default.len(), Report::DEFAULT_MAX_PER_RULE);
+
     // Zero means no limit, for a caller that wants every finding.
-    let (_, all) = read_lenient(&doc, &ReadOptions::lenient().with_max_diagnostics(0));
-    assert_eq!(all.len(), 5_000);
+    let (_, all) = read_lenient(&doc, &ReadOptions::lenient().with_max_per_rule(0));
+    assert_eq!((all.len(), all.total()), (5_000, 5_000));
+}
+
+/// However many warnings come first, an error behind them is an error, and is listed.
+#[test]
+fn warnings_do_not_hide_an_error() {
+    let mut body = "  <cim:NoSuchClass/>\n".repeat(10_500);
+    body.push_str(
+        r##"  <cim:ACLineSegment rdf:ID="_33333333-3333-4333-8333-333333333333">
+    <cim:ACLineSegment.r>abc</cim:ACLineSegment.r>
+  </cim:ACLineSegment>
+"##,
+    );
+    let (_, report) = read_lenient(&wrap(&body), &ReadOptions::lenient());
+    assert!(report.has_errors());
+    assert_eq!(report.by_rule(Rule::InvalidValue).count(), 1);
+}
+
+/// Conflicts, missing values and dangling references are each listed up to the limit, and
+/// every total is what it is without one.
+#[test]
+fn no_kind_of_finding_uses_up_the_share_of_another() {
+    let lines = |name: &str| {
+        let line = |i| {
+            format!(
+                r##"  <cim:ACLineSegment rdf:about="#_33333333-3333-4333-8333-{i:012}">
+    <cim:IdentifiedObject.name>{name}</cim:IdentifiedObject.name>
+    <cim:Equipment.EquipmentContainer rdf:resource="#_44444444-4444-4444-8444-{i:012}"/>
+  </cim:ACLineSegment>
+"##
+            )
+        };
+        wrap(&(0..200).map(line).collect::<String>())
+    };
+    let mut ds = Dataset::new(SCHEMA);
+    for doc in [lines("a"), lines("b")] {
+        read_into(&mut ds, doc.as_bytes(), None, &ReadOptions::lenient()).unwrap();
+    }
+
+    let run = |max| ds.validate_with(&ValidateOptions::thorough().with_max_per_rule(max));
+    let all = run(0);
+    assert_eq!(all.len(), all.total());
+    for max in [1, 100] {
+        let limited = run(max);
+        assert_eq!(limited.summary(), all.summary());
+        for s in [Severity::Error, Severity::Warning, Severity::Info] {
+            assert_eq!(limited.count(s), all.count(s));
+        }
+        for rule in [
+            Rule::ConflictingValue,
+            Rule::MissingRequired,
+            Rule::DanglingReference,
+        ] {
+            assert_eq!(limited.by_rule(rule).count(), max, "{rule}");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -548,7 +605,7 @@ fn a_document_over_the_budget_is_refused() {
     assert!(err.to_string().contains("big.xml"), "{err}");
     assert!(err.to_string().contains("with_max_input_bytes"), "{err}");
 
-    // Zero is no limit, as for `max_diagnostics`.
+    // Zero is no limit, as for `max_per_rule`.
     let mut ds = Dataset::new(SCHEMA);
     read_into(
         &mut ds,

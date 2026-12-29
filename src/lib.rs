@@ -101,8 +101,10 @@ for d in ds.validate().iter() {
 //!   when any file does; [`Dataset::load_files`] reads the rest and lists what failed.
 //! * Reading is tolerant by default ([`ReadOptions::lenient`]); every deviation becomes a
 //!   [`Diagnostic`] with a stable rule code (`CIM0001`–`CIM0022`) and, from parsing, a
-//!   byte offset ([`line_and_column`] turns it into a line). [`ReadOptions::max_diagnostics`]
-//!   bounds the report, and [`ReadOptions::max_input_bytes`] (8 GiB by default) the input.
+//!   byte offset ([`line_and_column`] turns it into a line). A [`Report`]
+//!   lists up to 1,000 findings per rule and severity and counts the rest, so its totals
+//!   and [`Report::has_errors`] are always exact.
+//! * A load accepts 8 GiB of input by default ([`ReadOptions::max_input_bytes`]).
 //! * Identifiers are compared by the UUID they denote, not by spelling
 //!   (a hyphenless `_1fa19c281c8f…` and its hyphenated form, or an absolute IRI, are one
 //!   object); the spelling is kept for re-export. See [`MridForm`].
@@ -181,7 +183,7 @@ pub use generated::*;
 
 pub use dataset::{Dataset, InverseIndex, MergeConflict, ObjectId};
 pub use diff::{DiffOptions, DiffReport};
-pub use error::{Diagnostic, Error, Report, Result, Rule, Severity, line_and_column};
+pub use error::{Diagnostic, Error, Omitted, Report, Result, Rule, Severity, line_and_column};
 pub use header::{
     Description, DifferenceModel, HeaderProperty, HeaderValue, ModelHeader, ModelKind, Statement,
     StatementValue,
@@ -210,6 +212,7 @@ pub mod prelude {
     pub use crate::object::Object;
     pub use crate::reader::ReadOptions;
     pub use crate::schema::{AttrId, ClassId, ProfileId};
+    pub use crate::validate::ValidateOptions;
     pub use crate::value::Value;
     pub use crate::view::{TypedRef, TypedView};
     pub use crate::writer::{IdStyle, WriteOptions};

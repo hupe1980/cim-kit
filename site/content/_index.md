@@ -25,6 +25,10 @@ q = "How do I compare two CGMES models?"
 a = "`cim diff before/ after/` writes the change set as an IEC 61970-552 `dm:DifferenceModel`. `cim apply` applies one to its base."
 
 [[extra.faq]]
+q = "What happens when two CGMES files contradict each other?"
+a = "The value from the file read last is used, and every contradiction is listed with both values: in `Dataset::merge_conflicts` and as `CIM0018` in the validation report."
+
+[[extra.faq]]
 q = "Does it run power flow?"
 a = "No. cim-kit reads, checks and writes models. For calculations, hand its CIM/XML to a tool that imports CGMES, such as PowSyBl."
 +++
@@ -91,7 +95,8 @@ matter.</p>
 <div class="card">
 <h3>A read is whole or nothing</h3>
 <p>A truncated transfer or broken XML is an error, never a partial model, and a property
-given twice for one object is reported with both positions.</p>
+given twice for one object is reported with both positions. However many warnings a file
+raises, an error among them is reported.</p>
 </div>
 <div class="card">
 <h3>Provenance decides the export</h3>

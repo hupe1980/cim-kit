@@ -23,10 +23,11 @@ The latest minor release receives fixes. Before 1.0, older ones do not.
 | Input | Must hold |
 |---|---|
 | Any bytes at all, as CIM/XML or a zip archive | No panic, no undefined behaviour (`#![forbid(unsafe_code)]`), no unbounded recursion |
-| A small file that expands, a large one, a zip bomb | Memory bounded by the input budget (8 GiB per load by default, archives counted decompressed) and a capped report |
+| A small file that expands, a large one, a zip bomb | Memory bounded by the input budget (8 GiB per load by default, archives counted decompressed) and a report limited per rule |
 | XML entities | Never expanded, never fetched: no billion laughs, no external entities |
 | Archive entry names, header source names | A save never writes outside its output directory, and never overwrites one of its own files with another |
 | Control characters in names and values | Never written to a terminal raw, never written to a document |
+| Thousands of harmless deviations around a broken value | The error is reported, and every total is exact |
 | A truncated or malformed file | An error that leaves the model unchanged, never a smaller model read as whole |
 | A change set for another model | An error that leaves the model unchanged |
 

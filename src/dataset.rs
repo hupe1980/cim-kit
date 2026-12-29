@@ -50,8 +50,6 @@ pub struct Dataset {
     applied: Vec<Mrid>,
     /// Single-valued attributes two files gave different values for.
     conflicts: Vec<MergeConflict>,
-    /// Conflicts beyond [`Dataset::MAX_CONFLICTS`], counted but not kept.
-    conflicts_dropped: usize,
 }
 
 /// Two files disagreeing about a single-valued attribute of one object.
@@ -64,9 +62,10 @@ pub struct Dataset {
 pub struct MergeConflict {
     pub object: Mrid,
     pub attr: AttrId,
-    /// The value now stored — the one the later file supplied.
+    /// The value the later file supplied, which replaced the other. A third file may have
+    /// replaced it since, as a conflict of its own.
     pub kept: Value,
-    /// The value the earlier file supplied, which is no longer in the model.
+    /// The value the earlier file supplied.
     pub discarded: Value,
 }
 
@@ -83,14 +82,8 @@ impl Dataset {
             differences: Vec::new(),
             applied: Vec::new(),
             conflicts: Vec::new(),
-            conflicts_dropped: 0,
         }
     }
-
-    /// How many merge conflicts are retained before only their number is kept.
-    ///
-    /// Bounds memory when mismatched files disagree about every object.
-    pub const MAX_CONFLICTS: usize = 1000;
 
     #[inline]
     pub fn schema(&self) -> &'static Schema {
@@ -257,7 +250,7 @@ impl Dataset {
     /// class wins, since profiles may describe an object through a base class.
     pub fn insert(&mut self, object: Object) -> ObjectId {
         if let Some(&existing) = self.by_mrid.get(&object.mrid) {
-            self.merge_into(existing, object);
+            self.absorb(existing, object, &[]);
             return existing;
         }
         self.insert_new(object)
@@ -335,10 +328,7 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
             }
         }
 
-        for c in other.conflicts {
-            self.record_conflict(c);
-        }
-        self.conflicts_dropped += other.conflicts_dropped;
+        self.conflicts.extend(other.conflicts);
         Ok(())
     }
 
@@ -366,26 +356,20 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
         }
     }
 
-    fn merge_into(&mut self, target: ObjectId, incoming: Object) {
-        for c in self.absorb(target, incoming) {
-            self.record_conflict(c);
-        }
-    }
-
-    /// Fold `incoming` into the object at `target`, returning the conflicts unrecorded.
-    pub(crate) fn absorb(&mut self, target: ObjectId, incoming: Object) -> Vec<MergeConflict> {
+    /// Fold `incoming` into the object at `target`, recording the conflicts except those
+    /// in the attributes `reported` already.
+    pub(crate) fn absorb(&mut self, target: ObjectId, incoming: Object, reported: &[AttrId]) {
         let schema = self.schema;
         let Some(obj) = self.objects[target.index()].as_mut() else {
-            return Vec::new();
+            return;
         };
         let old_class = obj.class;
-        let conflicts = obj.absorb(incoming, schema);
+        obj.absorb(incoming, schema, reported, &mut self.conflicts);
         let new_class = obj.class;
         if new_class != old_class {
             self.detach_from_class(target, old_class);
             self.attach_to_class(target, new_class);
         }
-        conflicts
     }
 
     /// How many object slots exist; the next new object gets this index.
@@ -393,27 +377,18 @@ for part in ["EQ.xml", "SSH.xml", "TP.xml", "SV.xml"]
         self.objects.len()
     }
 
-    pub(crate) fn record_conflict(&mut self, conflict: MergeConflict) {
-        if self.conflicts.len() < Self::MAX_CONFLICTS {
-            self.conflicts.push(conflict);
-        } else {
-            self.conflicts_dropped += 1;
-        }
-    }
-
     /// Single-valued attributes two loaded files gave different values for.
     ///
-    /// Empty for a consistent model set; each entry is a discarded value. Two descriptions
-    /// in one file are the reader's finding, with positions, and never appear here.
-    /// [`validate`](mod@crate::validate) turns these into
+    /// The list is complete, in the order the conflicts arose, and empty for a consistent
+    /// model set; filter it by [`MergeConflict::attr`] for the attributes you use. It is at
+    /// most linear in the input, which
+    /// [`ReadOptions::max_input_bytes`](crate::ReadOptions::max_input_bytes) bounds.
+    ///
+    /// Two descriptions in one file are the reader's finding, with positions, and never
+    /// appear here. [`validate`](mod@crate::validate) turns these into
     /// [`Rule::ConflictingValue`](crate::Rule::ConflictingValue) diagnostics.
     pub fn merge_conflicts(&self) -> &[MergeConflict] {
         &self.conflicts
-    }
-
-    /// Conflicts that occurred beyond [`Dataset::MAX_CONFLICTS`] and were only counted.
-    pub fn merge_conflicts_dropped(&self) -> usize {
-        self.conflicts_dropped
     }
 
     /// Change an object's class, keeping the per-class index consistent, and return any

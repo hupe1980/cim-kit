@@ -37,7 +37,7 @@ Absolute figures vary by 20% or more with machine load; the ratios between rows 
 | Element names resolved through a cache keyed on raw QName bytes | Near-zero lookup cost; namespaces, attributes and identifiers borrowed on the hot path |
 | [Sparse storage](@/docs/concepts.md#sparse-storage-not-a-struct-per-class) | Memory proportional to content: four values per object on average against 21 possible fields |
 | Per-class buckets with a recorded slot | `view::<ACLineSegment>()` walks a few buckets; reclassifying an object (as loading SSH before EQ does) is O(1) |
-| No allocation on the diagnostic path | Findings hold an `Mrid` and a `&'static str` attribute name, not rendered text |
+| Findings built only when recorded | Validating a broken model costs little more than a clean one; past the report's limit a finding is a counter |
 
 ## Assembling in parallel
 

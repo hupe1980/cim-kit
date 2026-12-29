@@ -80,7 +80,7 @@ switch count from 28 to 27 and raises the bus count from 14 to 15.
 | Check | Result |
 |---|---|
 | Mutation: every truncation, 1,631 single-byte corruptions, every region deletion | No panic; every truncation refused, the dataset unchanged (`cargo-fuzz` targets for longer runs on nightly) |
-| Malformed input | Markup nested in a value stays out of it; objects without identifier stay distinct; absolute-IRI references resolve; a broken document's report is bounded and says where it stopped |
+| Malformed input | Markup nested in a value stays out of it; objects without identifier stay distinct; absolute-IRI references resolve; a broken document's report is bounded per rule, and its totals are exact |
 | Profile bound | Every vintage fits `ProfileMask`, profile bits pinned distinct |
 | Command line and examples | Run against published models in CI; output checked by `xmllint` |
 | Streams | `cim diff` redirected and with `--out`: byte-identical |

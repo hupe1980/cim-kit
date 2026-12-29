@@ -692,3 +692,48 @@ fn json_output_is_one_document() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Warnings that come first hide neither the error behind them nor their own number.
+#[test]
+fn errors_are_listed_first_and_totals_are_exact() {
+    let root = scratch("crowded");
+    let mut text = format!(
+        r##"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:cim="{NS}">"##
+    );
+    text.push_str(&"<cim:NoSuchClass/>".repeat(1_500));
+    text.push_str(&format!(
+        r##"<cim:ACLineSegment rdf:ID="_{LOCATION}"><cim:ACLineSegment.r>abc</cim:ACLineSegment.r></cim:ACLineSegment></rdf:RDF>"##
+    ));
+    std::fs::write(root.join("EQ.xml"), text).unwrap();
+    let run = |args: &[&str]| {
+        let out = cim().arg("validate").arg(&root).args(args).output();
+        let out = out.unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+
+    let (code, plain) = run(&[]);
+    assert_eq!(code, Some(1));
+    assert!(plain.contains("  CIM0001     1500\n"), "{plain}");
+    let first = plain.lines().find(|l| l.contains('[')).unwrap();
+    assert!(first.starts_with("  error["), "{first}");
+    assert!(plain.contains("error[CIM0003]"), "{plain}");
+    let listed = plain.lines().filter(|l| l.contains("[CIM")).count();
+    assert_eq!(listed, 20);
+
+    let (_, few) = run(&["--limit", "5", "--json"]);
+    let (_, all) = run(&["--json"]);
+    for json in [&few, &all] {
+        assert!(common::json_is_well_formed(json), "{json}");
+        assert!(json.contains(r#""CIM0001":1500"#), "{json}");
+    }
+    let findings = |json: &str| json.matches(r#""severity":"#).count();
+    assert_eq!(findings(&few), 5);
+    let totals = |json: &str| json[..json.find(r#""findings":"#).unwrap()].to_owned();
+    assert_eq!(totals(&few), totals(&all));
+    assert!(findings(&all) > 1_500);
+
+    let (code, one) = run(&["--rule", "CIM0001"]);
+    assert_eq!(code, Some(0), "only warnings are left");
+    assert!(one.contains("… 1480 more"), "{one}");
+    let _ = std::fs::remove_dir_all(&root);
+}

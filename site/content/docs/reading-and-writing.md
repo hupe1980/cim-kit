@@ -58,9 +58,9 @@ reports every second description as `CIM0005`, related to the first.
 
 ### Limits
 
-The report grows with how broken the input is, so it is capped: 10,000 diagnostics by
-default. Past the cap the reader keeps reading, stops recording, and ends the report with a
-line saying so.
+The report grows with how broken the input is, so it lists at most 1,000 findings per rule
+and severity. The rest are counted in `Report::omitted`: `has_errors()`, `total()`, `count()`
+and `summary()` include them, and one rule never hides another.
 
 The bytes a load accepts are capped too: **8 GiB per load call** by default, counting what
 the parser receives — for a zip archive, its *decompressed* entries — across every file and
@@ -71,7 +71,7 @@ use cim_kit::prelude::*;
 
 fn options() -> ReadOptions {
     ReadOptions::lenient()
-        .with_max_diagnostics(100)
+        .with_max_per_rule(100)        // 0 for no limit
         .with_max_input_bytes(8 << 30) // 0 for no limit
 }
 ```
@@ -103,6 +103,24 @@ fn describe(report: &cim_kit::Report) {
 ```text
 error[CIM0018] EQ.xml@236: ACLineSegment.r is given twice: 1 at byte 187, then 2; the later is kept
 ```
+
+### Files that contradict each other
+
+When two files give one single-valued attribute different values, the later file wins and
+`Dataset::merge_conflicts` lists the contradiction. The list is complete, so an importer can
+refuse the ones that matter to it and ignore the rest:
+
+```rust
+use cim_kit::cgmes3::names::attributes::ac_line_segment;
+use cim_kit::prelude::*;
+
+fn impedances_agree(grid: &Dataset) -> bool {
+    let used = [ac_line_segment::r, ac_line_segment::x];
+    grid.merge_conflicts().iter().all(|c| !used.contains(&c.attr))
+}
+```
+
+Validation reports each as a `CIM0018` warning.
 
 ### Broken documents
 

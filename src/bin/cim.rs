@@ -53,7 +53,8 @@ options:
                     report an object described twice in one file (CIM0005)
   --max-input SIZE  stop reading after SIZE bytes, archives counted decompressed
                     (default 8GiB; e.g. 512MB, 16GiB, unlimited)
-  --limit N         how many findings to list (default 20, all with --json; 0 for all)
+  --limit N         how many findings to list, errors first
+                    (default 20, all with --json; 0 for all)
   --json            `info` and `validate` print one JSON document
   -q, --quiet       less chatter
   -h, --help        this text
@@ -143,7 +144,8 @@ fn info(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     let schema = args.schema()?;
     let (ds, report) = args.load(schema)?;
     let mut all = report;
-    all.extend(ds.validate());
+    let checks = cim_kit::ValidateOptions::default().with_max_per_rule(args.limit());
+    all.extend(ds.validate_with(&checks));
 
     let files: Vec<(&cim_kit::ModelHeader, Vec<&str>)> = ds
         .headers()
@@ -207,7 +209,7 @@ fn info(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
             ),
             ("profiles", json::array(profiles)),
         ];
-        fields.extend(findings_json(&all, args.limit.unwrap_or(0)));
+        fields.extend(findings_json(&all, args.limit()));
         writeln!(out, "{}", json::object(fields))?;
         return Ok(exit_on_errors(&all));
     }
@@ -261,9 +263,11 @@ fn validate(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
     };
     let (ds, report) = args.load(schema)?;
     let mut all = report;
-    all.extend(ds.validate_with(&cim_kit::ValidateOptions::thorough()));
+    let checks = cim_kit::ValidateOptions::thorough().with_max_per_rule(args.limit());
+    all.extend(ds.validate_with(&checks));
     if let Some(wanted) = wanted {
         all.diagnostics.retain(|d| d.rule == wanted);
+        all.omitted.retain(|o| o.rule == wanted);
     }
 
     if args.json {
@@ -271,7 +275,7 @@ fn validate(out: &mut dyn Write, args: &Args) -> Result<ExitCode, Fail> {
             ("vintage", json::text(Some(schema.vintage))),
             ("objects", ds.len().to_string()),
         ];
-        fields.extend(findings_json(&all, args.limit.unwrap_or(0)));
+        fields.extend(findings_json(&all, args.limit()));
         writeln!(out, "{}", json::object(fields))?;
     } else {
         print_report(out, &all, args.limit(), "findings")?;
@@ -606,11 +610,18 @@ fn flag_size(n: u64) -> String {
         )
 }
 
+/// The findings to list, errors first; zero for all.
+fn listed(report: &cim_kit::Report, limit: usize) -> Vec<&cim_kit::Diagnostic> {
+    let mut all: Vec<_> = report.iter().collect();
+    all.sort_by_key(|d| d.severity);
+    all.truncate(if limit == 0 { usize::MAX } else { limit });
+    all
+}
+
 /// The findings of a report, as fields of a JSON object.
 fn findings_json(report: &cim_kit::Report, limit: usize) -> Vec<(&'static str, String)> {
-    let shown = if limit == 0 { report.len() } else { limit };
     let number = |n: Option<u64>| n.map_or_else(|| "null".to_owned(), |n| n.to_string());
-    let findings = report.iter().take(shown).map(|d| {
+    let findings = listed(report, limit).into_iter().map(|d| {
         json::object([
             ("severity", json::text(Some(&d.severity.to_string()))),
             ("rule", json::text(Some(d.rule.code()))),
@@ -626,10 +637,13 @@ fn findings_json(report: &cim_kit::Report, limit: usize) -> Vec<(&'static str, S
             ("related_position", number(d.related_position)),
         ])
     });
+    let rules = report.summary();
+    let rules = rules.iter().map(|(rule, n)| (rule.code(), n.to_string()));
     vec![
         ("errors", report.count(Severity::Error).to_string()),
         ("warnings", report.count(Severity::Warning).to_string()),
         ("notes", report.count(Severity::Info).to_string()),
+        ("rules", json::object(rules)),
         ("findings", json::array(findings)),
     ]
 }
@@ -683,12 +697,13 @@ fn print_report(
         writeln!(out, "  {rule}  {n:>7}")?;
     }
     writeln!(out)?;
-    let shown = if limit == 0 { report.len() } else { limit };
-    for d in report.iter().take(shown) {
+    let shown = listed(report, limit);
+    for d in &shown {
         writeln!(out, "  {d}")?;
     }
-    if report.len() > shown {
-        writeln!(out, "  … {} more (--limit 0 for all)", report.len() - shown)?;
+    let rest = report.total() - shown.len();
+    if rest > 0 {
+        writeln!(out, "  … {rest} more (--limit 0 for all)")?;
     }
     Ok(())
 }
@@ -828,7 +843,9 @@ impl Args {
         if let Some(max) = self.max_input {
             o.max_input_bytes = max;
         }
-        Ok(o.with_single_description(self.single_description))
+        // The first of each kind are enough to list the first of all; the totals count the rest.
+        Ok(o.with_max_per_rule(self.limit())
+            .with_single_description(self.single_description))
     }
 
     fn out_dir(&self) -> Result<PathBuf, String> {
@@ -837,8 +854,9 @@ impl Args {
             .ok_or_else(|| "this command needs --out DIR".to_owned())
     }
 
+    /// How many findings to list; zero for all.
     fn limit(&self) -> usize {
-        self.limit.unwrap_or(20)
+        self.limit.unwrap_or(if self.json { 0 } else { 20 })
     }
 
     /// Load every input into one dataset, reporting what could not be read.

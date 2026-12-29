@@ -86,7 +86,7 @@ fn main() -> cim_kit::Result<()> {
     // an attribute the Steady State Hypothesis profile requires is not missing from a
     // model that is only claiming to be an Equipment file.
     let report = ds.validate_with(&cim_kit::ValidateOptions::default().for_profiles(eq.mask()));
-    eprintln!("{} object(s), {} finding(s)", ds.len(), report.len());
+    eprintln!("{} object(s), {} finding(s)", ds.len(), report.total());
     for d in report.iter().take(5) {
         eprintln!("  {d}");
     }

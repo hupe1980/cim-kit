@@ -477,6 +477,11 @@ impl Diagnostic {
         Diagnostic::new(Severity::Info, rule, message)
     }
 
+    pub(crate) fn with_message(mut self, message: impl Into<String>) -> Diagnostic {
+        self.message = message.into();
+        self
+    }
+
     pub fn with_object(mut self, mrid: impl Into<crate::mrid::Mrid>) -> Diagnostic {
         self.object = Some(mrid.into());
         self
@@ -530,62 +535,184 @@ impl fmt::Display for Diagnostic {
     }
 }
 
-/// A collection of diagnostics with convenience queries.
+/// Findings of one rule and severity that a limit kept out of a [`Report`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct Omitted {
+    pub rule: Rule,
+    pub severity: Severity,
+    pub count: usize,
+}
+
+/// The findings of a read or a validation.
+///
+/// Reading and validating record a limited number of findings **per rule and severity**
+/// ([`Report::DEFAULT_MAX_PER_RULE`]) and count the rest in [`Report::omitted`], so no rule
+/// hides another. [`Report::total`], [`count`](Report::count),
+/// [`summary`](Report::summary) and [`has_errors`](Report::has_errors) include what was
+/// omitted: their answers do not depend on the limit.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct Report {
+    /// The findings recorded.
     pub diagnostics: Vec<Diagnostic>,
+    /// How many more were found; empty when every finding is recorded.
+    pub omitted: Vec<Omitted>,
 }
 
 impl Report {
+    /// How many findings of one rule and severity a read or a validation records by default.
+    pub const DEFAULT_MAX_PER_RULE: usize = 1_000;
+
     pub fn push(&mut self, d: Diagnostic) {
         self.diagnostics.push(d);
     }
 
+    /// Append another report; what each omitted adds up.
     pub fn extend(&mut self, other: Report) {
         self.diagnostics.extend(other.diagnostics);
+        for o in other.omitted {
+            self.omit(o);
+        }
     }
 
+    fn omit(&mut self, o: Omitted) {
+        let same = |x: &&mut Omitted| (x.rule, x.severity) == (o.rule, o.severity);
+        match self.omitted.iter_mut().find(same) {
+            Some(x) => x.count += o.count,
+            None => self.omitted.push(o),
+        }
+    }
+
+    /// Whether nothing was found.
     pub fn is_empty(&self) -> bool {
-        self.diagnostics.is_empty()
+        self.diagnostics.is_empty() && self.omitted.is_empty()
     }
 
+    /// Number of findings recorded; [`Report::total`] is the number found.
     pub fn len(&self) -> usize {
         self.diagnostics.len()
     }
 
+    /// Number of findings, recorded or omitted.
+    pub fn total(&self) -> usize {
+        self.len() + self.omitted.iter().map(|o| o.count).sum::<usize>()
+    }
+
+    /// Number of findings of one severity, recorded or omitted.
     pub fn count(&self, severity: Severity) -> usize {
-        self.diagnostics
-            .iter()
-            .filter(|d| d.severity == severity)
-            .count()
+        let recorded = self.iter().filter(|d| d.severity == severity).count();
+        let omitted = self.omitted.iter().filter(|o| o.severity == severity);
+        recorded + omitted.map(|o| o.count).sum::<usize>()
     }
 
-    /// Whether any diagnostic is an error, i.e. the model is non-conforming.
+    /// Whether any finding is an error, i.e. the model is non-conforming.
     pub fn has_errors(&self) -> bool {
-        self.diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Error)
+        self.iter().any(|d| d.severity == Severity::Error)
+            || self.omitted.iter().any(|o| o.severity == Severity::Error)
     }
 
+    /// The findings recorded.
     pub fn iter(&self) -> std::slice::Iter<'_, Diagnostic> {
         self.diagnostics.iter()
     }
 
+    /// The findings recorded for one rule.
     pub fn by_rule(&self, rule: Rule) -> impl Iterator<Item = &Diagnostic> {
         self.diagnostics.iter().filter(move |d| d.rule == rule)
     }
 
-    /// Number of findings per rule, most frequent first — a useful CI summary.
+    /// Number of findings per rule, recorded or omitted, most frequent first.
     pub fn summary(&self) -> Vec<(Rule, usize)> {
         let mut counts: Vec<(Rule, usize)> = Vec::new();
-        for d in &self.diagnostics {
-            match counts.iter_mut().find(|(r, _)| *r == d.rule) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((d.rule, 1)),
+        let recorded = self.iter().map(|d| (d.rule, 1));
+        for (rule, n) in recorded.chain(self.omitted.iter().map(|o| (o.rule, o.count))) {
+            match counts.iter_mut().find(|(r, _)| *r == rule) {
+                Some((_, sum)) => *sum += n,
+                None => counts.push((rule, n)),
             }
         }
         counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         counts
+    }
+}
+
+/// A [`Report`] being made: applies the limit per rule and severity, and builds only the
+/// findings it keeps.
+#[derive(Debug)]
+pub(crate) struct Recorder {
+    report: Report,
+    /// Zero for no limit.
+    max_per_rule: usize,
+    /// How many were found, by rule and severity.
+    found: [[usize; 3]; Rule::ALL.len()],
+}
+
+impl Recorder {
+    pub(crate) fn new(max_per_rule: usize) -> Recorder {
+        Recorder {
+            report: Report::default(),
+            max_per_rule,
+            found: [[0; 3]; Rule::ALL.len()],
+        }
+    }
+
+    /// Count a finding, and say whether to record it.
+    fn admit(&mut self, severity: Severity, rule: Rule) -> bool {
+        let found = &mut self.found[rule as usize][severity as usize];
+        *found += 1;
+        self.max_per_rule == 0 || *found <= self.max_per_rule
+    }
+
+    pub(crate) fn push(&mut self, d: Diagnostic) {
+        if self.admit(d.severity, d.rule) {
+            self.report.push(d);
+        }
+    }
+
+    fn record(
+        &mut self,
+        severity: Severity,
+        rule: Rule,
+        fill: impl FnOnce(Diagnostic) -> Diagnostic,
+    ) {
+        if self.admit(severity, rule) {
+            self.report
+                .push(fill(Diagnostic::new(severity, rule, String::new())));
+        }
+    }
+
+    pub(crate) fn error(&mut self, rule: Rule, fill: impl FnOnce(Diagnostic) -> Diagnostic) {
+        self.record(Severity::Error, rule, fill);
+    }
+
+    pub(crate) fn warning(&mut self, rule: Rule, fill: impl FnOnce(Diagnostic) -> Diagnostic) {
+        self.record(Severity::Warning, rule, fill);
+    }
+
+    pub(crate) fn info(&mut self, rule: Rule, fill: impl FnOnce(Diagnostic) -> Diagnostic) {
+        self.record(Severity::Info, rule, fill);
+    }
+
+    /// Take the report out, with what it omits.
+    pub(crate) fn finish(&mut self) -> Report {
+        if self.max_per_rule != 0 {
+            for &rule in Rule::ALL {
+                for severity in [Severity::Error, Severity::Warning, Severity::Info] {
+                    let found = self.found[rule as usize][severity as usize];
+                    let count = found.saturating_sub(self.max_per_rule);
+                    if count > 0 {
+                        self.report.omitted.push(Omitted {
+                            rule,
+                            severity,
+                            count,
+                        });
+                    }
+                }
+            }
+        }
+        self.found = [[0; 3]; Rule::ALL.len()];
+        std::mem::take(&mut self.report)
     }
 }
 
@@ -602,6 +729,13 @@ impl fmt::Display for Report {
         for d in &self.diagnostics {
             writeln!(f, "{d}")?;
         }
+        for o in &self.omitted {
+            writeln!(
+                f,
+                "{}[{}]: {} more, not listed",
+                o.severity, o.rule, o.count
+            )?;
+        }
         Ok(())
     }
 }
@@ -609,6 +743,55 @@ impl fmt::Display for Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limit_applies_per_rule_and_severity_and_totals_do_not_depend_on_it() {
+        let make = |max| {
+            let mut r = Recorder::new(max);
+            for _ in 0..5 {
+                r.warning(Rule::ConflictingValue, |d| d.with_message("w"));
+            }
+            r.error(Rule::ConflictingValue, |d| d.with_message("e"));
+            r.push(Diagnostic::info(Rule::Deprecated, "i"));
+            r.finish()
+        };
+        let (two, all) = (make(2), make(0));
+        assert_eq!((two.len(), two.total()), (4, 7));
+        assert_eq!((all.len(), all.total()), (7, 7));
+        assert!(all.omitted.is_empty());
+        assert_eq!(two.summary(), all.summary());
+        for s in [Severity::Error, Severity::Warning, Severity::Info] {
+            assert_eq!(two.count(s), all.count(s));
+        }
+        assert!(
+            two.to_string()
+                .ends_with("warning[CIM0018]: 3 more, not listed\n")
+        );
+
+        let mut both = make(2);
+        both.extend(make(2));
+        assert_eq!((both.total(), both.omitted.len()), (14, 1));
+        assert_eq!(both.omitted[0].count, 6);
+    }
+
+    #[test]
+    fn a_finding_over_the_limit_is_never_built() {
+        let mut r = Recorder::new(1);
+        r.error(Rule::MissingRequired, |d| d);
+        r.error(Rule::MissingRequired, |_| unreachable!());
+        assert!(r.finish().has_errors());
+    }
+
+    #[test]
+    fn an_omitted_error_is_an_error() {
+        let mut r = Report::default();
+        r.omit(Omitted {
+            rule: Rule::InvalidValue,
+            severity: Severity::Error,
+            count: 1,
+        });
+        assert!(r.has_errors() && !r.is_empty());
+    }
 
     #[test]
     fn byte_counts_read_the_way_a_budget_was_written() {

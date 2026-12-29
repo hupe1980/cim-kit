@@ -45,7 +45,7 @@ loaded into **one** model.
 | `--strict` | Fail on anything the schema does not define |
 | `--single-description` | Report an object described more than once in one file (`CIM0005`) |
 | `--max-input SIZE` | Stop reading after `SIZE` bytes, archives counted decompressed (default `8GiB`; `512MB`, `16GiB`, `unlimited`) |
-| `--limit N` | How many findings to list (default 20, all with `--json`; `0` for all) |
+| `--limit N` | How many findings to list, errors first (default 20, all with `--json`; `0` for all) |
 | `--json` | `info` and `validate` print one JSON document |
 | `-q`, `--quiet` | Leave out the lists of files and profiles |
 | `-h`, `--help` | Usage |
@@ -82,12 +82,13 @@ cim validate model/ --json | jq -r '.findings[] | [.rule, .object, .source, .pos
 
 ```json
 {"vintage":"cgmes3","objects":602,"errors":0,"warnings":52,"notes":0,
+ "rules":{"CIM0006":51,"CIM0014":1},
  "findings":[{"severity":"warning","rule":"CIM0006","message":"…","class":"Terminal",
    "object":"57ae9251-c022-4c67-a8eb-611ad54c963c","attribute":"Terminal.TopologicalNode",
    "source":null,"position":null,"related_position":null}]}
 ```
 
-`errors`, `warnings` and `notes` count every finding, whatever `--limit` lists. `info` adds
+`errors`, `warnings`, `notes` and `rules` count every finding, whatever `--limit` lists. `info` adds
 `files`, `classes`, `profiles` and `content_id`, the identifier of what the model contains:
 two model sets with the same one hold the same data.
 

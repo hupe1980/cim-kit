@@ -1,8 +1,10 @@
 # cim-kit
 
-**A Rust implementation of the IEC Common Information Model for power systems.**
+**Read, validate, compare and write IEC CIM / CGMES power-grid models: a Rust library and the
+`cim` command line.**
 
 [![CI](https://github.com/hupe1980/cim-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/hupe1980/cim-kit/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/cim-kit)](https://crates.io/crates/cim-kit)
 [![Docs](https://img.shields.io/badge/docs-hupe1980.github.io%2Fcim--kit-b8410f)](https://hupe1980.github.io/cim-kit/)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#-licensing-and-attribution)
 
@@ -30,7 +32,7 @@ for line in grid.view::<ACLineSegment>() {
 }
 
 let report = grid.validate();
-println!("{} findings", report.len());
+println!("{} findings", report.total());
 # Ok::<(), cim_kit::Error>(())
 ```
 
@@ -93,10 +95,11 @@ reports go to stderr. `info` and `validate` take `--json` for pipelines. See
 Each point is enforced by a test against the published conformity models.
 
 * **A model is a set of files.** Objects merge by mRID across profiles, however the UUID is
-  spelled; contradictions are reported (`CIM0018`), not resolved silently.
+  spelled; every contradiction between files is listed (`CIM0018`), none resolved silently.
 * **A read succeeds only for a whole, well-formed document.** Truncated or broken XML is an
   error, and a failed read changes nothing.
 * **Lenient reading reports what it tolerated**, with a stable rule code and byte position.
+  Reports are bounded per rule, so no flood of warnings hides an error, and totals are exact.
 * **A re-export reproduces the original file set**: element classes, `rdf:ID` or `rdf:about`,
   and each number's spelling (`2.62637E-05`). `SaveReport::unwritten` counts what no file
   could take.

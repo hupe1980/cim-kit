@@ -6,6 +6,34 @@ is [SemVer][semver]; before 1.0 the **minor** version is the breaking one.
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/
 
+## [0.8.0] — 2026-12-29
+
+### Changed
+
+- **Breaking: report limits apply per rule and severity.** `ReadOptions::max_diagnostics`,
+  `with_max_diagnostics` and `ValidateOptions::max_diagnostics` (10,000 for all findings
+  together) are `max_per_rule` and `with_max_per_rule`, 1,000 by default
+  (`Report::DEFAULT_MAX_PER_RULE`); zero means no limit.
+- **Breaking:** `Report` has a field `omitted` and is `#[non_exhaustive]`. `count`,
+  `has_errors` and `summary` include omitted findings; `total` is new; `len` is the number
+  recorded. The closing `CIM0015` notes are gone.
+- **Breaking: `Dataset::merge_conflicts` lists every conflict.** `MAX_CONFLICTS` (1,000) and
+  `merge_conflicts_dropped` are removed.
+- `cim` lists errors before warnings before notes.
+
+### Added
+
+- `ValidateOptions::with_max_per_rule`; `ValidateOptions` is in the prelude.
+- `cim validate --json` and `cim info --json` give the number of findings per rule in `rules`.
+
+### Fixed
+
+- A report could say it had no errors: 10,000 warnings used up the limit, and an error after
+  them was dropped.
+- Merge conflicts used up the validation limit, and no object was checked.
+- `cim` with `--json` or `--limit 0` listed at most 10,000 findings, and its totals counted
+  no more.
+
 ## [0.7.0] — 2026-12-28
 
 ### Changed

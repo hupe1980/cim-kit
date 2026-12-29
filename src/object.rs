@@ -409,15 +409,21 @@ impl Object {
     /// The more specific class wins, since a profile may describe an object through a base
     /// class. A value both hold widens its provenance rather than being stored twice, so an
     /// export reproduces both files; a many-valued one is added; a single-valued one that
-    /// differs is replaced by the incoming value and returned as a conflict.
-    pub(crate) fn absorb(&mut self, incoming: Object, schema: &Schema) -> Vec<MergeConflict> {
+    /// differs is replaced by the incoming value and added to `conflicts`, unless its
+    /// attribute is among those `reported` already.
+    pub(crate) fn absorb(
+        &mut self,
+        incoming: Object,
+        schema: &Schema,
+        reported: &[AttrId],
+        conflicts: &mut Vec<MergeConflict>,
+    ) {
         if schema.is_a(incoming.class, self.class) {
             self.class = incoming.class;
         }
         self.profiles |= incoming.profiles;
         self.from_file |= incoming.from_file;
-        let mut conflicts = Vec::new();
-        for slot in incoming.values {
+        for mut slot in incoming.values {
             if self
                 .get_all(slot.attr)
                 .iter()
@@ -427,21 +433,24 @@ impl Object {
             } else if schema.attr(slot.attr).mult.is_many() {
                 self.push_slot(slot);
             } else {
+                let r = self.range(slot.attr);
                 // Provenance is unioned so both files still carry the attribute on export.
-                let mut slot = slot;
-                if let Some(old) = self.get_slot(slot.attr) {
+                for old in &self.values[r.clone()] {
                     slot.profiles |= old.profiles;
-                    conflicts.push(MergeConflict {
-                        object: self.mrid.clone(),
-                        attr: slot.attr,
-                        kept: slot.value.clone(),
-                        discarded: old.value.clone(),
-                    });
                 }
-                self.set_slot(slot);
+                let (attr, record) = (slot.attr, !reported.contains(&slot.attr));
+                let kept = (record && !r.is_empty()).then(|| slot.value.clone());
+                let replaced = self.values.splice(r, std::iter::once(slot));
+                if let Some(kept) = kept {
+                    conflicts.extend(replaced.map(|old| MergeConflict {
+                        object: self.mrid.clone(),
+                        attr,
+                        kept: kept.clone(),
+                        discarded: old.value,
+                    }));
+                }
             }
         }
-        conflicts
     }
 
     /// Shrink storage after bulk loading.

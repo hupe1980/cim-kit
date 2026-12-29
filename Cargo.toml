@@ -1,7 +1,7 @@
 [package]
 # `cim` is another crate on crates.io; the library is `cim_kit`.
 name = "cim-kit"
-version = "0.7.0"
+version = "0.8.0"
 description = "IEC CIM/CGMES for power systems: CIM/XML I/O that reproduces the file set, profile-aware validation, typed RDF export"
 keywords = ["cim", "cgmes", "iec61970", "power-systems", "grid"]
 categories = ["science", "parser-implementations", "encoding"]
